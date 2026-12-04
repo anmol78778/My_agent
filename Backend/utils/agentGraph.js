@@ -7,6 +7,7 @@ import { MongoDBSaver } from "@langchain/langgraph-checkpoint-mongodb";
 import dotenv from "dotenv";
 import { fileURLToPath } from "node:url";
 import { SystemMessage } from "@langchain/core/messages";
+import { getMcpTools } from "../mcp/langraph-mcp";
 
 dotenv.config({
     path: fileURLToPath(
@@ -26,6 +27,10 @@ const llm = new ChatGroq({
 const client = new MongoClient(process.env.MONGODB_URI);
 const checkpointer = new MongoDBSaver({ client,dbName: "langgraph" });
 
+const createAgentGraph = async (agent,userId)=>{
+   const mcpTools=await getMcpTools()
+   console.log("MCP Tools:",mcpTools.map((tool)=>tool.name))
+   const llmWithTools=llm.bindTools(mcpTools)
 
 const currentDateTime = new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata",
@@ -124,7 +129,7 @@ GENERAL RULES:
 
 
 const chatNode=async (state)=>{
-    const response=await llm.invoke([
+    const response=await llmWithTools.invoke([
           new SystemMessage()
     ])
 
@@ -133,7 +138,7 @@ const chatNode=async (state)=>{
     }
 }
 
-const toolNode=new ToolNode()
+const toolNode=new ToolNode(mcpTools)
 
 
 const actionApprovalNode=()=>{
@@ -160,3 +165,7 @@ const workflow=new StateGraph(MessagesAnnotation)
 // .compile(checkpointer)
 
 const chatAgentGraph=workflow.compile(checkpointer)
+
+return chatAgentGraph
+}
+

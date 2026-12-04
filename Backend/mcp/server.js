@@ -1,8 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import dotenv from "dotenv";
 import { z } from "zod";
 import { TavilySearch } from "@langchain/tavily";
-
+dotenv.config()
 
 const server = new McpServer({
     name: "weather",

@@ -40,6 +40,7 @@ import connectDb from "./config/db.js";
 import authRouter from "./routes/auth.routes.js";
 import agentRouter from "./routes/agent.routes.js";
 import chatRouter from "./routes/chat.routes.js";
+// import { getMcpTools } from "./mcp/langraph-mcp.js";
 
 
 
@@ -71,7 +72,7 @@ app.get("/test", (req, res) => {
 app.use("/api/auth", authRouter);
 app.use("/api/agent", agentRouter);
 app.use("/api/chat",chatRouter)
-
+// getMcpTools()
 // Start server
 const server = app.listen(PORT, "0.0.0.0", async () => {
     console.log("--------------------------------");

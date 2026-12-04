@@ -13,7 +13,7 @@ const adapter = new MCPAdapter({
      automate: {
         transport:"stdio",
         command: process.execPath,
-        args:serverPath
+        args:[serverPath]
      }
 
   },
