@@ -7,7 +7,7 @@ import { MongoDBSaver } from "@langchain/langgraph-checkpoint-mongodb";
 import dotenv from "dotenv";
 import { fileURLToPath } from "node:url";
 import { SystemMessage } from "@langchain/core/messages";
-import { getMcpTools } from "../mcp/langraph-mcp";
+import { getMcpTools } from "../mcp/langraph-mcp.js";
 
 dotenv.config({
     path: fileURLToPath(
@@ -27,7 +27,7 @@ const llm = new ChatGroq({
 const client = new MongoClient(process.env.MONGODB_URI);
 const checkpointer = new MongoDBSaver({ client,dbName: "langgraph" });
 
-const createAgentGraph = async (agent,userId)=>{
+export const createAgentGraph = async (agent,userId)=>{
    const mcpTools=await getMcpTools()
    console.log("MCP Tools:",mcpTools.map((tool)=>tool.name))
    const llmWithTools=llm.bindTools(mcpTools)
