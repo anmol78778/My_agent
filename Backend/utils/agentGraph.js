@@ -104,6 +104,11 @@ IMPORTANT:
 `;
 
 
+const approvalTools=new set([
+    "send_email",
+    "create_calendar_event",
+    "publish_instagram_image",
+])
 
 const chatNode=async (state)=>{
     const response=await llmWithTools.invoke([
@@ -118,19 +123,33 @@ const chatNode=async (state)=>{
 
 const toolNode = new ToolNode(mcpTools);
 
-// const actionApprovalNode = () => {};
+const actionApprovalNode = () => {};
+
+
 const routeAfterChat = (state) => {
-    
+       const messages=state.messages || []
+       console.log("State messages",messages)
+       const lastMessage=messages[messages.length-1]
+       if(lastMessage.tool_calls.length==0){
+            return "__end__"
+       }
+
+       const requiresApproval=lastMessage?.tool_calls?.some((call)=>approvalTools.has(call.name))
+       return requiresApproval ? "actionApprovalNode" : "tools"
 };
-// const routeAfterApproval = () => {};
+
+
+const routeAfterApproval = () => {};
 
 const workflow = new StateGraph(MessagesAnnotation)
-    .addNode("chatNode", chatNode)
-    .addNode("tools", toolNode)
-
-    .addEdge(START, "chatNode")
-    .addConditionalEdges("chatNode", toolsCondition)
-    .addEdge("tools", "chatNode");
+  .addNode("chatNode", chatNode)
+  .addNode("tools", toolNode)
+  .addNode("actionApprovalNode", actionApprovalNode)
+  .addEdge("__start__", "chatNode")
+  .addConditionalEdges("chatNode", routeAfterChat)
+  .addEdge("tools", "chatNode")
+  .addConditionalEdges("actionApprovalNode", routeAfterApproval)
+  .addEdge("chatNode", "__end__");
 
 const chatAgentGraph = workflow.compile(checkpointer);
 
