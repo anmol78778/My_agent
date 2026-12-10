@@ -2,6 +2,8 @@ import { MCPAdapter } from "@langchain/mcp-adapters";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// import { getMcpTools } from "../mcp/langraph-mcp.js";
+
 const _fileName=fileURLToPath(import.meta.url)
 const dirName=path.dirname(_fileName)
 
@@ -22,5 +24,7 @@ const adapter = new MCPAdapter({
 export const getMcpTools=async ()=>{
     const tools=await adapter.listTools()
     console.log(tools.map((tool)=>tool.name))
+
+    return tools
 }
 

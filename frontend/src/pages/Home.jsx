@@ -17,7 +17,7 @@ import { logout } from '@/features/auth';
 import { setUserData } from '@/redux/userSlice';
 import { Textarea } from '@/components/ui/textarea';
 import { setSelectedAgent } from '@/redux/agentSlice';
-import { chat } from '@/features/chat';
+import { chat,agentChat } from '@/features/chat';
 
 
 
@@ -68,6 +68,15 @@ function Home() {
         const res=await chat(message)
 
         setMessages((prev)=>[
+            ...prev,{
+                role:"assistant",
+                content:res?.aiResponse || res?.response?.data?.message || "Something wnt wrong"
+            }
+        ])
+        return;
+       }else{
+         const res=await agentChat(message,selectedAgent)
+         setMessages((prev)=>[
             ...prev,{
                 role:"assistant",
                 content:res?.aiResponse || res?.response?.data?.message || "Something wnt wrong"
