@@ -31,6 +31,22 @@ const checkpointer = new MongoDBSaver({ client, dbName: "langgraph" });
 const findTool = (tools, names) => {
     return tools.find((tool) => names?.includes(tool.name))
 }
+
+
+const limitMessageContext=(message,maxChars=4000)=>{
+   if(typeof message.content !== "string"){
+    return message
+   }
+
+   if(message.content.length<=maxChars){
+    return message
+   }
+
+   return {
+    ...message,
+    content:message.content.slice(0,4000) + `/n[content truncated due to length]`
+   }
+}
 export const createAgentGraph = async (agent, userId) => {
     const mcpTools = await getMcpTools()
     console.log("MCP Tools:", mcpTools.map((tool) => tool.name))
@@ -165,7 +181,7 @@ IMPORTANT:
     ])
 
     const chatNode = async (state) => {
-        const resentMessages = state.messages.slice(-4)
+        const resentMessages = state.messages.slice(-4).map((message)=> limitMessageContext(message))
         const response = await llmWithTools.invoke([
             new SystemMessage(systemPrompt),
             ...resentMessages

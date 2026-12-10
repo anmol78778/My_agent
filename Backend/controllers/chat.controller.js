@@ -34,13 +34,13 @@ export const agentChat = async (req,res)=>{
         if(!message){
             return res.status(400).json({message:"messsage required"})
         }
-        const threadId=(req.user._id).toString()
         const existingAgent=await Agent.findOne({name:agent})
         
-       if(!existingAgent){
-        return res.status(400).json({message:`agent ${agent} not found`})
-       }
-
+        if(!existingAgent){
+            return res.status(400).json({message:`agent ${agent} not found`})
+        }
+        
+        const threadId=`${req.user._id.toString()}:${existingAgent?._id}`
         const graph=await createAgentGraph(existingAgent,req.user._id)
         const result=await graph.invoke({
             messages:[
