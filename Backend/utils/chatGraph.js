@@ -25,7 +25,8 @@ const client = new MongoClient(process.env.MONGODB_URI);
 const checkpointer = new MongoDBSaver({ client,dbName: "langgraph" });
 
 const chatNode=async (state)=>{
-    const response=await llm.invoke(state.messages)
+    const resentMessages=state.messages.slice(-4)
+    const response=await llm.invoke(resentMessages)
 
     return {
         messages:[response]

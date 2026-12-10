@@ -1,6 +1,6 @@
 import { ChatGroq } from "@langchain/groq"
 import { StateSchema, MessagesValue, StateGraph, START, END, MessagesAnnotation } from "@langchain/langgraph";
-import { ToolNode,toolsCondition } from "@langchain/langgraph/prebuilt";
+import { ToolNode, toolsCondition } from "@langchain/langgraph/prebuilt";
 import { MongoClient } from "mongodb";
 import { MongoDBSaver } from "@langchain/langgraph-checkpoint-mongodb";
 
@@ -8,6 +8,8 @@ import dotenv from "dotenv";
 import { fileURLToPath } from "node:url";
 import { SystemMessage } from "@langchain/core/messages";
 import { getMcpTools } from "../mcp/langraph-mcp.js";
+import { DynamicStructuredTool } from "@langchain/core/tools";
+import z from "zod";
 
 dotenv.config({
     path: fileURLToPath(
@@ -25,22 +27,52 @@ const llm = new ChatGroq({
 })
 
 const client = new MongoClient(process.env.MONGODB_URI);
-const checkpointer = new MongoDBSaver({ client,dbName: "langgraph" });
-
-export const createAgentGraph = async (agent,userId)=>{
-   const mcpTools=await getMcpTools()
-   console.log("MCP Tools:",mcpTools.map((tool)=>tool.name))
-   const llmWithTools=llm.bindTools(mcpTools)
-
-const currentDateTime = new Intl.DateTimeFormat("en-IN", {
-    timeZone: "Asia/Kolkata",
-    dateStyle: "full",
-    timeStyle: "long"
-}).format(new Date());
+const checkpointer = new MongoDBSaver({ client, dbName: "langgraph" });
+const findTool = (tools, names) => {
+    return tools.find((tool) => names?.includes(tool.name))
+}
+export const createAgentGraph = async (agent, userId) => {
+    const mcpTools = await getMcpTools()
+    console.log("MCP Tools:", mcpTools.map((tool) => tool.name))
 
 
+    const webSearchMCPTool = findTool(mcpTools, ["web_search", "automate_web_search"])
 
-const systemPrompt = `
+    const finalTools = []
+    if (webSearchMCPTool) {
+        finalTools.push(
+            new DynamicStructuredTool(
+                {
+                    name: "web_search",
+                    description: "search the web for current information, tutorials, and news",
+                    schema:z.object({
+                        query:z.string().describe("The search query to find information on the web")
+                    }),
+                    func:async ({query})=>{
+                         try{
+                           const result = await webSearchMCPTool.invoke({ query })
+                           console.log("Web search result:", result)
+                           return result
+                         }catch(error){
+                           console.error("Error occurred while searching the web:", error)
+                           throw error
+                         }
+                    }
+                }
+            )
+        )
+    }
+    const llmWithTools = llm.bindTools(finalTools)
+
+    const currentDateTime = new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata",
+        dateStyle: "full",
+        timeStyle: "long"
+    }).format(new Date());
+
+
+
+    const systemPrompt = `
 You are AutoMate AI, an intelligent personal assistant.
 
 ${agent.instructions || "Help users with their daily tasks accurately and efficiently."}
@@ -57,6 +89,26 @@ GENERAL RULES:
 - Ask questions only when essential details are missing.
 - Use tools whenever the user requests an action.
 - Never claim an action succeeded without tool confirmation.
+
+
+
+
+WEB SEARCH:
+
+- You have access to a web_search tool.
+- Use web_search whenever the user asks for
+  current information, weather, latest news,
+  recent events, or information requiring
+  internet access.
+- Always include the relevant location in
+  weather search queries.
+- Never claim that you cannot access real-time
+  information when web_search is available.
+- Wait for the search result before answering.
+- Use the returned information to prepare
+  your final response.
+- Never invent search results.
+
 
 GMAIL:
 - Use list_emails to search or retrieve emails.
@@ -98,61 +150,89 @@ IMAGE ANALYSIS:
 - Never claim image analysis succeeded if it failed.
 
 IMPORTANT:
-- Prefer the application's provided tools over raw MCP tool names.
-- Never invent tool outputs.
-- Keep responses clear and concise.
-`;
+- Use available application tools and MCP tools
+  whenever they are relevant to the user's request.
+  - Never invent tool outputs.
+  - Keep responses clear and concise.
+  `;
 
+    // - Prefer the application's provided tools over raw MCP tool names.
 
-const approvalTools=new set([
-    "send_email",
-    "create_calendar_event",
-    "publish_instagram_image",
-])
-
-const chatNode=async (state)=>{
-    const response=await llmWithTools.invoke([
-          new SystemMessage(systemPrompt),
-          ...state.messages
+    const approvalTools = new Set([
+        "send_email",
+        "create_calendar_event",
+        "publish_instagram_image",
     ])
 
-    return {
-        messages:[response]
+    const chatNode = async (state) => {
+        const resentMessages = state.messages.slice(-4)
+        const response = await llmWithTools.invoke([
+            new SystemMessage(systemPrompt),
+            ...resentMessages
+        ])
+
+        return {
+            messages: [response]
+        }
     }
-}
 
-const toolNode = new ToolNode(mcpTools);
+    const toolNode = new ToolNode(finalTools);
 
-const actionApprovalNode = () => {};
-
-
-const routeAfterChat = (state) => {
-       const messages=state.messages || []
-       console.log("State messages",messages)
-       const lastMessage=messages[messages.length-1]
-       if(lastMessage.tool_calls.length==0){
-            return "__end__"
-       }
-
-       const requiresApproval=lastMessage?.tool_calls?.some((call)=>approvalTools.has(call.name))
-       return requiresApproval ? "actionApprovalNode" : "tools"
-};
+    const actionApprovalNode = () => { };
 
 
-const routeAfterApproval = () => {};
+    const routeAfterChat = (state) => {
+        const messages = state.messages || [];
 
-const workflow = new StateGraph(MessagesAnnotation)
-  .addNode("chatNode", chatNode)
-  .addNode("tools", toolNode)
-  .addNode("actionApprovalNode", actionApprovalNode)
-  .addEdge("__start__", "chatNode")
-  .addConditionalEdges("chatNode", routeAfterChat)
-  .addEdge("tools", "chatNode")
-  .addConditionalEdges("actionApprovalNode", routeAfterApproval)
-  .addEdge("chatNode", "__end__");
+        const lastMessage = messages[messages.length - 1];
 
-const chatAgentGraph = workflow.compile(checkpointer);
+        const toolCalls = lastMessage?.tool_calls || [];
 
-return chatAgentGraph;
+        console.log("Tool calls generated:", toolCalls);
+
+        // No tool call: finish execution
+        if (toolCalls.length === 0) {
+            return END;
+        }
+
+        // Check whether approval is required
+        const requiresApproval = toolCalls.some(
+            (call) => approvalTools.has(call.name)
+        );
+
+        return requiresApproval
+            ? "actionApprovalNode"
+            : "tools";
+
+
+        //    const messages=state.messages || []
+        //    console.log("State messages",messages)
+
+        //    const lastMessage=messages[messages.length-1]
+
+        //    if(lastMessage.tool_calls.length==0){
+        //         return "__end__"
+        //    }
+
+        //    const requiresApproval=lastMessage?.tool_calls?.some((call)=>approvalTools.has(call.name))
+        //    return requiresApproval ? "actionApprovalNode" : "tools"
+    };
+
+
+    const routeAfterApproval = () => { };
+
+    const workflow = new StateGraph(MessagesAnnotation)
+        .addNode("chatNode", chatNode)
+        .addNode("tools", toolNode)
+        .addNode("actionApprovalNode", actionApprovalNode)
+        .addEdge("__start__", "chatNode")
+        .addConditionalEdges("chatNode", routeAfterChat)
+        .addEdge("tools", "chatNode")
+        .addConditionalEdges("actionApprovalNode", routeAfterApproval)
+        // .addEdge("chatNode", "__end__");
+
+    const chatAgentGraph = workflow.compile(checkpointer);
+
+    return chatAgentGraph;
 }
 
