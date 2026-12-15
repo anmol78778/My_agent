@@ -2,16 +2,28 @@ import { app } from "../config/firebase.js";
 import { getAuth } from "firebase-admin/auth"
 import User from "../models/user.model.js";
 import jwt from "jsonwebtoken"
-import { use } from "react";
+
+
 
 export const login = async (req, res) => {
     try {
+        console.log("STEP 1: Login API hit");
+
         const { token: firebaseToken } = req.body;
+
         if (!firebaseToken) {
-            return res.status(400).json({ message: "token not found" })
+            return res.status(400).json({
+                message: "Firebase token not found"
+            });
         }
 
-        const decoded = await getAuth(app).verifyIdToken(firebaseToken)
+        console.log("STEP 2: Verifying Firebase token");
+
+        const decoded = await getAuth(app).verifyIdToken(firebaseToken);
+
+        console.log("STEP 3: Firebase verified:", decoded.email);
+
+        console.log("STEP 4: Finding/creating user");
 
         const user = await User.findOneAndUpdate(
             { firebaseUid: decoded.uid },
@@ -27,28 +39,49 @@ export const login = async (req, res) => {
             },
             {
                 upsert: true,
-                returnDocument: "after"
+                new: true,
+                runValidators: true
             }
+        ).exec();
 
-        )
+        console.log("STEP 5: User saved:", user._id);
 
-        const token = await jwt.sign({ userId: user._id }, process.env.JWT_SECRET, { expiresIn: "7d" })
+        if (!process.env.JWT_SECRET) {
+            throw new Error("JWT_SECRET is missing");
+        }
 
+        const token = jwt.sign(
+            { userId: user._id },
+            process.env.JWT_SECRET,
+            { expiresIn: "7d" }
+        );
+
+        console.log("STEP 6: JWT generated");
 
         res.cookie("token", token, {
             httpOnly: true,
             secure: false,
-            sameSite: "strict",
-            maxAge: 7 * 24 * 60 * 60 * 1000
+            sameSite: "lax",
+            maxAge: 7 * 24 * 60 * 60 * 1000,
+            path: "/"
         });
 
-        return res.status(200).json(user)
+        console.log("STEP 7: Cookie attached");
 
+        return res.status(200).json({
+            success: true,
+            user
+        });
 
     } catch (error) {
-        return res.status(500).json({ message: `login error ${error}` })
+        console.error("LOGIN CONTROLLER ERROR:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: error.message
+        });
     }
-}
+};
 
 export const logout = async (req, res) => {
     try {
