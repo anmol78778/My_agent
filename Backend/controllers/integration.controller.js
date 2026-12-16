@@ -299,3 +299,29 @@ export const getIntegrations = async (req, res) => {
         return res.status(500).json({ message: `get integrations callback error ${error}` })
     }
 }
+
+export const disconnectGoogle = async (req, res) => {
+    try {
+        const userId = req.user._id
+
+        const connection = await Integration.findOne({
+            userId,
+            provider: "google"
+        })
+
+        if (!connection) {
+            return res.status(400).json({ message: "google connection not found" })
+        }
+
+        await Integration.deleteOne({
+            userId,
+            _id: connection._id
+        })
+
+
+        return res.status(200).json({ message: "Google Disconnected successfully" })
+    } catch (error) {
+        return res.status(500).json({ message: "Google Disconnected failed" })
+
+    }
+}
