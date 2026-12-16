@@ -325,6 +325,7 @@ export const disconnectGoogle = async (req, res) => {
 
     }
 }
+
 export const disconnectInstagram= async (req, res) => {
     try {
         const userId = req.user._id
