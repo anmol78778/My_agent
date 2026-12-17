@@ -47,7 +47,7 @@ import integrationRouter from "./routes/integration.routes.js";
 
 const app = express();
 const PORT = 8000;
-console.log(process.env.GROQ_API_KEY)
+// console.log(process.env.GROQ_API_KEY)
 app.use(cors({
     origin: process.env.FRONTEND_URL || "http://localhost:5173",
     credentials: true
@@ -76,21 +76,82 @@ app.use("/api/chat",chatRouter)
 app.use("/api/integrations",integrationRouter)
 // getMcpTools()
 // Start server
-const server = app.listen(PORT, "0.0.0.0", async () => {
-    console.log("--------------------------------");
-    console.log("SERVER STARTED SUCCESSFULLY");
-    console.log("Port:", PORT);
-    console.log("Address:", server.address());
-    console.log("--------------------------------");
-
+const startServer = async () => {
     try {
         await connectDb();
-        console.log("MongoDB connected successfully!");
-    } catch (error) {
-        console.log("MongoDB connection failed:", error);
-    }
-});
 
-server.on("error", (error) => {
-    console.log("SERVER ERROR:", error);
-});
+        const server = app.listen(PORT, "0.0.0.0", () => {
+            console.log(`Server running on port ${PORT}`);
+        });
+
+    } catch (error) {
+        console.error("Startup failed:", error);
+        process.exit(1);
+    }
+};
+
+startServer();
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// const server = app.listen(PORT, "0.0.0.0", async () => {
+//     console.log("--------------------------------");
+//     console.log("SERVER STARTED SUCCESSFULLY");
+//     console.log("Port:", PORT);
+//     console.log("Address:", server.address());
+//     console.log("--------------------------------");
+
+//     try {
+//         await connectDb();
+//         console.log("MongoDB connected successfully!");
+//     } catch (error) {
+//         console.log("MongoDB connection failed:", error);
+//     }
+// });
+
+// server.on("error", (error) => {
+//     console.log("SERVER ERROR:", error);
+// });
