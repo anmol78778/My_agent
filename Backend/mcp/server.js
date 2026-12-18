@@ -7,7 +7,13 @@ import { TavilySearch } from "@langchain/tavily";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Resolve Backend/.env
+import jwt from 'jsonwebtoken'
+import connectDb from "./config/db.js";
+import Integration from '../models/integration.model.js'
+import { decrypt } from "../config/encrypt-decrypt.js";
+import { googleOAuthClient } from "../config/googleOAuth.js";
+import { google } from "googleapis";
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -15,15 +21,47 @@ dotenv.config({
     path: path.resolve(__dirname, "../.env")
 });
 
-// Check API key
+
 if (!process.env.TAVILY_API_KEY) {
     throw new Error("TAVILY_API_KEY is missing from Backend/.env");
 }
 
 const server = new McpServer({
-    name: "weather",
+    name: "automate-ai-mcp-server",
     version: "1.0.0",
 });
+
+
+const verifyAuthToken = (token) => {
+    const payload = jwt.verify(token, process.env.MCP_AUTH_SECRET, {
+        algorithms: ["HS256"],
+        issuer: "Automate Backend",
+        audience: "automate-mcp-server"
+    })
+    return payload.sub
+}
+
+const getGoogleOauthClient = async (userId, requiredService) => {
+    connectDb()
+    const integration = await Integration.findOne({
+        userId,
+        provider: "google",
+        services: requiredService,
+        status: "connected"
+    }).select("+tokens.refreshToken")
+    if (!integration || !integration.tokens?.refreshToken) {
+        throw new Error(`Google ${requiredService} is not connected or its refresh token is unavailable`)
+    }
+    const refresh_token = decrypt(integration?.tokens?.refreshToken)
+    const OAuthClient = new google.auth.OAuth2(
+        process.env.GOOGLE_CLIENT_ID,
+        process.env.GOOGLE_CLIENT_SECRET,
+        process.env.GOOGLE_REDIRECT_URI
+    );
+    OAuthClient.setCredentials({ refresh_token })
+    return OAuthClient
+}
+
 
 const tavilySearch = new TavilySearch({
     apiKey: process.env.TAVILY_API_KEY,
@@ -47,7 +85,7 @@ server.registerTool(
                 content: [
                     {
                         type: "text",
-                        text:JSON.stringify(result),
+                        text: JSON.stringify(result),
                         // text: typeof result === "string"
                         //     ? result
                         //     : JSON.stringify(result),
@@ -70,6 +108,46 @@ server.registerTool(
     }
 );
 
+
+server.registerTool(
+    "send_email",
+    {
+        description: "Send an email through the authenticated user's connected Gmail Account. Only execute after exxplicit user approval.",
+        inputSchema: z.object({
+            authToken: a.string().min(1),
+            to: z.string().email,
+            subject: z.string().trim().min(1).max(200),
+            body: z.string().trim().min(1).max(2000)
+        }),
+    },
+    async ({ authToken, to, subject, body }) => {
+        try {
+            const userId = verifyAuthToken(authToken)
+            const oauthClient = await getGoogleOauthClient(userId, "gmail")
+            const gmail = google.gmail({
+                version: "v1",
+                auth: oauthClient
+            })
+
+            const base64Subject = Buffer.from(subject).toString("base64");
+            const encodedSubject = `=?utf-8?B?${base64Subject}?=`;
+
+        } catch (error) {
+            console.error("Tavily search error:", error);
+
+            return {
+                content: [
+                    {
+                        type: "text",
+                        text: "email sending failed",
+                    },
+                ]
+            };
+        }
+    }
+);
+
+
 const main = async () => {
     const transport = new StdioServerTransport();
 
@@ -82,6 +160,26 @@ main().catch((error) => {
     console.error("Error starting MCP server:", error);
     process.exit(1);
 });
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

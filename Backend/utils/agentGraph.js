@@ -10,7 +10,7 @@ import { SystemMessage } from "@langchain/core/messages";
 import { getMcpTools } from "../mcp/langraph-mcp.js";
 import { DynamicStructuredTool } from "@langchain/core/tools";
 import z from "zod";
-
+import jwt from 'jsonwebtoken'
 dotenv.config({
     path: fileURLToPath(
         new URL("../.env", import.meta.url)
@@ -30,6 +30,19 @@ const client = new MongoClient(process.env.MONGODB_URI);
 const checkpointer = new MongoDBSaver({ client, dbName: "langgraph" });
 const findTool = (tools, names) => {
     return tools.find((tool) => names?.includes(tool.name))
+}
+
+
+
+
+const makeAuthToken=(userId)=>{
+    return jwt.sign({},process.env.MCP_AUTH_SECRET,{
+        algorithm:"HS256",
+        subject:String(userId),
+        expiresIn:"2m",
+        issuer:"Automate AI Mcp",
+        audience:"automate-mcp-server"
+    })
 }
 
 

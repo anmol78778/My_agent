@@ -4,6 +4,7 @@ import { googleOAuthClient, scopes } from '../config/googleOAuth.js'
 import Integration from '../models/integration.model.js'
 import { encrypt } from '../config/encrypt-decrypt.js'
 import {axios} from 'axios'
+
 export const connectGoogle = async (req, res) => {
     try {
         const userId = req.user._id
