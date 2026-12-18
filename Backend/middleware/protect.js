@@ -2,14 +2,14 @@ import jwt from "jsonwebtoken"
 import User from "../models/user.model.js"
 
 
-const protect = async (req , resizeBy,next) =>{
+const protect = async (req , res ,next) =>{
     try{   
         const token = req.cookies.token
         if(!token) {
-            return res.status(404).json({message:"unauthorized"})
+            return res.status(401).json({message:"unauthorized"})
         }
 
-        const decoded = jwt.verify(token,process.env.JWt_SECRET)
+        const decoded = jwt.verify(token,process.env.JWT_SECRET)
         const user = await User.findById(decoded.userId)
 
         if(!user){
@@ -19,7 +19,7 @@ const protect = async (req , resizeBy,next) =>{
         req.user=user
         next();
     }catch(error){
-         return res.status(500).json({message:`protect error ${error}`})
+         return res.status(401).json({message:`protect error ${error}`})
     }
 }
 
