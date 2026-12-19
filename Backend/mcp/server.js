@@ -115,7 +115,7 @@ server.registerTool(
         description: "Send an email through the authenticated user's connected Gmail Account. Only execute after exxplicit user approval.",
         inputSchema: z.object({
             authToken: a.string().min(1),
-            to: z.string().email,
+            to: z.string().email(),
             subject: z.string().trim().min(1).max(200),
             body: z.string().trim().min(1).max(2000)
         }),
@@ -129,9 +129,44 @@ server.registerTool(
                 auth: oauthClient
             })
 
-            const base64Subject = Buffer.from(subject).toString("base64");
+            const base64Subject = Buffer.from(subject, "utf8").toString("base64");
             const encodedSubject = `=?utf-8?B?${base64Subject}?=`;
 
+            const emailLines = [
+                `To: ${to}`,
+                `Subject: ${encodedSubject}`,
+                "MIME-Version: 1.0",
+                "Content-Type: text/plain; charset=utf-8",
+                "Content-Transfer-Encoding: 7bit",
+                "",
+                Buffer.from(body, "utf8").toString("base64")
+            ];
+            const rawEmail = emailLines.join("\r\n");
+            const encodedMessage = Buffer.from(rawEmail, "utf8")
+                .toString("base64")
+                .replace(/\+/g, "-")
+                .replace(/\//g, "_")
+                .replace(/=+$/, "");
+
+            const response = await gmail.users.messages.send({
+                userId: "me",
+                requestBody: { raw: encodedMessage }
+            })
+
+            return {
+                content: [
+                    {
+                        type: "text",
+                        text: JSON.stringify({
+                            success:true,
+                            message:"email sent successfully",
+                            messageId:response?.data?.id,
+                            recipient:to,
+                            subject
+                        }),
+                    },
+                ]
+            };
         } catch (error) {
             console.error("Tavily search error:", error);
 

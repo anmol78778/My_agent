@@ -35,30 +35,30 @@ const findTool = (tools, names) => {
 
 
 
-const makeAuthToken=(userId)=>{
-    return jwt.sign({},process.env.MCP_AUTH_SECRET,{
-        algorithm:"HS256",
-        subject:String(userId),
-        expiresIn:"2m",
-        issuer:"Automate AI Mcp",
-        audience:"automate-mcp-server"
+const makeAuthToken = (userId) => {
+    return jwt.sign({}, process.env.MCP_AUTH_SECRET, {
+        algorithm: "HS256",
+        subject: String(userId),
+        expiresIn: "2m",
+        issuer: "Automate AI Mcp",
+        audience: "automate-mcp-server"
     })
 }
 
 
-const limitMessageContext=(message,maxChars=4000)=>{
-   if(typeof message.content !== "string"){
-    return message
-   }
+const limitMessageContext = (message, maxChars = 4000) => {
+    if (typeof message.content !== "string") {
+        return message
+    }
 
-   if(message.content.length<=maxChars){
-    return message
-   }
+    if (message.content.length <= maxChars) {
+        return message
+    }
 
-   return {
-    ...message,
-    content:message.content.slice(0,4000) + `/n[content truncated due to length]`
-   }
+    return {
+        ...message,
+        content: message.content.slice(0, 4000) + `/n[content truncated due to length]`
+    }
 }
 export const createAgentGraph = async (agent, userId) => {
     const mcpTools = await getMcpTools()
@@ -66,6 +66,7 @@ export const createAgentGraph = async (agent, userId) => {
 
 
     const webSearchMCPTool = findTool(mcpTools, ["web_search", "automate_web_search"])
+    const sendEmailMCPTool = findTool(mcpTools, ["send_email", "automate_send_email"])
 
     const finalTools = []
     if (webSearchMCPTool) {
@@ -74,23 +75,65 @@ export const createAgentGraph = async (agent, userId) => {
                 {
                     name: "web_search",
                     description: "search the web for current information, tutorials, and news",
-                    schema:z.object({
-                        query:z.string().describe("The search query to find information on the web")
+                    schema: z.object({
+                        query: z.string().describe("The search query to find information on the web")
                     }),
-                    func:async ({query})=>{
-                         try{
-                           const result = await webSearchMCPTool.invoke({ query })
-                           console.log("Web search result:", result)
-                           return result
-                         }catch(error){
-                           console.error("Error occurred while searching the web:", error)
-                           throw error
-                         }
+                    func: async ({ query }) => {
+                        try {
+                            const result = await webSearchMCPTool.invoke({ query })
+                            console.log("Web search result:", result)
+                            return result
+                        } catch (error) {
+                            console.error("Error occurred while searching the web:", error)
+                            throw error
+                        }
                     }
                 }
             )
         )
     }
+
+    if (sendEmailMCPTool) {
+        finalTools.push(
+            new DynamicStructuredTool(
+                {
+                    name: "send_email",
+                    description: `Send an email using the authenticated user's connected Gmail account.
+
+Infer a suitable email subject and body from the user's request.
+
+If the user says "send an email and say hello":
+- Subject: Hello
+- Body: hello
+
+Ask for the recipient email only if it is missing and cannot be
+inferred from the conversation.
+
+Never ask for authentication tokens, API keys, passwords, or user IDs.
+
+The application will request explicit approval before sending the email.`,
+                    schema: z.object({
+                        to: z.string().email().describe("recipient email address"),
+                        subject: z.string().trim().min(1).max(200).describe("email subject"),
+                        body: z.string().trim().min(1).max(2000).describe("email body")
+                    }),
+                    func: async ({to,subject,body }) => {
+                        try {
+                            const authToken=makeAuthToken(userId)
+                            const result = await sendEmailMCPTool.invoke({ authToken,to,subject ,body})
+                            console.log("Web search result:", result)
+                            return result
+                        } catch (error) {
+                            console.error("Error occurred while searching the web:", error)
+                            throw error
+                        }
+                    }
+                }
+            )
+        )
+    }
+
+
     const llmWithTools = llm.bindTools(finalTools)
 
     const currentDateTime = new Intl.DateTimeFormat("en-IN", {
@@ -194,7 +237,7 @@ IMPORTANT:
     ])
 
     const chatNode = async (state) => {
-        const resentMessages = state.messages.slice(-4).map((message)=> limitMessageContext(message))
+        const resentMessages = state.messages.slice(-4).map((message) => limitMessageContext(message))
         const response = await llmWithTools.invoke([
             new SystemMessage(systemPrompt),
             ...resentMessages
@@ -258,7 +301,7 @@ IMPORTANT:
         .addConditionalEdges("chatNode", routeAfterChat)
         .addEdge("tools", "chatNode")
         .addConditionalEdges("actionApprovalNode", routeAfterApproval)
-        // .addEdge("chatNode", "__end__");
+    // .addEdge("chatNode", "__end__");
 
     const chatAgentGraph = workflow.compile(checkpointer);
 
