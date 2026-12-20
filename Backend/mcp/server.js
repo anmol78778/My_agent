@@ -143,10 +143,8 @@ server.registerTool(
             ];
             const rawEmail = emailLines.join("\r\n");
             const encodedMessage = Buffer.from(rawEmail, "utf8")
-                .toString("base64")
-                .replace(/\+/g, "-")
-                .replace(/\//g, "_")
-                .replace(/=+$/, "");
+                .toString("base64url")
+
 
             const response = await gmail.users.messages.send({
                 userId: "me",
@@ -158,10 +156,10 @@ server.registerTool(
                     {
                         type: "text",
                         text: JSON.stringify({
-                            success:true,
-                            message:"email sent successfully",
-                            messageId:response?.data?.id,
-                            recipient:to,
+                            success: true,
+                            message: "email sent successfully",
+                            messageId: response?.data?.id,
+                            recipient: to,
                             subject
                         }),
                     },
@@ -175,6 +173,99 @@ server.registerTool(
                     {
                         type: "text",
                         text: "email sending failed",
+                    },
+                ]
+            };
+        }
+    }
+);
+
+
+server.registerTool(
+    "create_calender_event",
+    {
+        description: "create an event in the authenticated users primary google calneder. Resolve relative dates using current date.Default time zone . Asia/Kolkata.",
+        inputSchema: z.object({
+            authToken: z.string().min(1),
+            summary: z.string().trim().min(1).max(200),
+            description: z.string().trim().max(5000).optional(),
+            startDateTime: z.string().datetime({ offset: true }),
+            endDateTime: z.string().datetime({ offset: true }),
+            timeZone: z.string().trim().min(1).default("Asia/Kolkata"),
+
+        }),
+    },
+    async ({ authToken, summary, description, startDateTime, endDateTime, timeZone }) => {
+        try {
+            const userId = verifyAuthToken(authToken)
+            const oauthClient = await getGoogleOauthClient(userId, "google_calender")
+            const start = new Date(startDateTime)
+            const end = new Date(endDateTime)
+
+            if (end <= start) {
+                return {
+                    content: [
+                        {
+                            type: "text",
+                            text: "The event end time must be later than its start time.",
+                        },
+                    ]
+                };
+            }
+            if (start <= new Date()) {
+                return {
+                    content: [
+                        {
+                            type: "text",
+                            text: "The event start time must be in the future.",
+                        },
+                    ]
+                };
+            }
+
+
+            const calender = google.calendar({
+                version: "v3",
+                auth: oauthClient
+            })
+
+            const response = await calender.events.insert({
+                calendarId: "primary",
+                requestBody: {
+                    summary,
+                    ...(description ? { description } : {}),
+                    start: { dateTime: start.toISOString(), timeZone },
+                    end: { dateTime: end.toISOString(), timeZone }
+
+                }
+            })
+
+            return {
+                content: [
+                    {
+                        type: "text",
+                        text: JSON.stringify({
+                            success: true,
+                            message: "calender event created successfully",
+                            event: {
+                                id: response.data.id,
+                                summary: response.data.summary,
+                                start: response.data.start,
+                                end: response.data.end,
+                                htmlLink: response.data.htmlLink
+                            }
+                        }),
+                    },
+                ]
+            };
+        } catch (error) {
+            console.error("Tavily search error:", error);
+
+            return {
+                content: [
+                    {
+                        type: "text",
+                        text: "create event failed",
                     },
                 ]
             };
