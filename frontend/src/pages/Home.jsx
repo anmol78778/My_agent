@@ -16,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useDispatch, useSelector } from "react-redux";
 
 import { Button } from "@/components/ui/button";
@@ -176,6 +176,9 @@ function ApprovalActionDetails({ action }) {
 }
 
 function Home() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialConvId = searchParams.get("c");
+
   const [logoutLoading, setLogoutLoading] = useState(false);
   const [messages, setMessages] = useState([]);
   const [message, setMessage] = useState("");
@@ -184,16 +187,19 @@ function Home() {
   const [showImageInput, setShowImageInput] = useState(false);
   const [imageUrl, setImageUrl] = useState("");
   const [sessionId, setSessionId] = useState(createSessionId);
-  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [activeConversationId, setActiveConversationId] = useState(
+    initialConvId || null
+  );
 
   // History sidebar state
   const [historyOpen, setHistoryOpen] = useState(false);
   const [conversations, setConversations] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historySearch, setHistorySearch] = useState("");
-  const [loadingThread, setLoadingThread] = useState(false);
+  const [loadingThread, setLoadingThread] = useState(Boolean(initialConvId));
 
   const endRef = useRef(null);
+  const restoredConvRef = useRef(null);
 
   const { userData } = useSelector((state) => state.user);
   const { agents, selectedAgent } = useSelector((state) => state.agent);
@@ -201,8 +207,8 @@ function Home() {
 
   const safeAgents = Array.isArray(agents) ? agents : [];
 
-  const fetchConversations = useCallback(async (searchQuery = "") => {
-    setHistoryLoading(true);
+  const fetchConversations = useCallback(async (searchQuery = "", showSpinner = false) => {
+    if (showSpinner) setHistoryLoading(true);
     try {
       const data = await getConversations({ limit: 40, search: searchQuery });
       setConversations(Array.isArray(data?.conversations) ? data.conversations : []);
@@ -213,72 +219,150 @@ function Home() {
     }
   }, []);
 
-  // Load history whenever search changes while sidebar is open (debounced)
+  // Prefetch history immediately on mount so opening the sidebar is instant (0ms)
+  useEffect(() => {
+    fetchConversations("", true);
+  }, [fetchConversations]);
+
+  // Debounce only when the user actually types a search filter
   useEffect(() => {
     if (!historyOpen) return;
+    if (!historySearch.trim()) return;
     const timer = setTimeout(() => {
-      fetchConversations(historySearch);
+      fetchConversations(historySearch, false);
     }, 200);
     return () => clearTimeout(timer);
   }, [historyOpen, historySearch, fetchConversations]);
+
+  const handleHistorySearchChange = (value) => {
+    setHistorySearch(value);
+    if (!value.trim()) {
+      fetchConversations("", false);
+    }
+  };
+
+  // Upsert a conversation optimistically in the sidebar without extra GET round-trip
+  const upsertConversationInList = useCallback((entry) => {
+    if (!entry?._id) return;
+    setConversations((prev) => {
+      const existing = prev.find((c) => c._id === entry._id);
+      const updated = existing
+        ? {
+            ...existing,
+            lastMessagePreview: entry.lastMessagePreview || existing.lastMessagePreview,
+            lastMessageAt: entry.lastMessageAt || new Date().toISOString(),
+            messageCount: (existing.messageCount || 0) + (entry.deltaCount || 2),
+          }
+        : {
+            _id: entry._id,
+            title: entry.title || "New Conversation",
+            agentName: entry.agentName || "",
+            sessionId: entry.sessionId,
+            lastMessagePreview: entry.lastMessagePreview || "",
+            messageCount: entry.deltaCount || 2,
+            lastMessageAt: entry.lastMessageAt || new Date().toISOString(),
+            createdAt: new Date().toISOString(),
+          };
+      return [updated, ...prev.filter((c) => c._id !== entry._id)];
+    });
+  }, []);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
 
   const handleNewChat = () => {
+    restoredConvRef.current = null;
     setMessages([]);
     setMessage("");
     setImageUrl("");
     setShowImageInput(false);
     setActiveConversationId(null);
     setSessionId(createSessionId());
+    setSearchParams({}, { replace: true });
   };
+
+  const loadConversationById = useCallback(
+    async (convId, { updateUrl = true, closeOnMobile = false } = {}) => {
+      if (!convId) return;
+      setLoadingThread(true);
+      restoredConvRef.current = convId;
+      try {
+        const data = await getConversationMessages(convId);
+        const loaded = (data?.messages || []).map((m) => ({
+          id: m._id,
+          role: m.role,
+          content: m.content,
+          imageUrl: m.imageUrl || undefined,
+          agentName: m.agentName || data?.conversation?.agentName || null,
+          pendingActions:
+            Array.isArray(m.pendingActions) && m.pendingActions.length > 0
+              ? m.pendingActions
+              : null,
+          approvalResolved:
+            m.approvalStatus === "approved" || m.approvalStatus === "rejected",
+          approvalDecision:
+            m.approvalStatus === "approved" || m.approvalStatus === "rejected"
+              ? m.approvalStatus
+              : null,
+          isError: Boolean(m.isError),
+        }));
+
+        const resolvedId = data?.conversation?._id || convId;
+        setMessages(loaded);
+        setActiveConversationId(resolvedId);
+        if (data?.conversation?.sessionId) {
+          setSessionId(data.conversation.sessionId);
+        }
+
+        if (updateUrl) {
+          setSearchParams({ c: resolvedId }, { replace: false });
+        }
+
+        const targetAgent = data?.conversation?.agentName || "";
+        dispatch(setSelectedAgent(targetAgent));
+
+        if (closeOnMobile && window.innerWidth < 768) {
+          setHistoryOpen(false);
+        }
+      } catch (error) {
+        console.error("Failed to open conversation:", error);
+        // If the conversation was deleted or invalid, clear ?c cleanly
+        restoredConvRef.current = null;
+        setActiveConversationId(null);
+        setMessages([]);
+        setSearchParams({}, { replace: true });
+      } finally {
+        setLoadingThread(false);
+      }
+    },
+    [dispatch, setSearchParams]
+  );
+
+  // Restore active conversation from ?c=<id> on reload or browser back/forward
+  useEffect(() => {
+    const urlConvId = searchParams.get("c");
+    if (!urlConvId) {
+      if (restoredConvRef.current) {
+        restoredConvRef.current = null;
+        setActiveConversationId(null);
+        setMessages([]);
+        setSessionId(createSessionId());
+      }
+      setLoadingThread(false);
+      return;
+    }
+
+    if (restoredConvRef.current === urlConvId) return;
+    loadConversationById(urlConvId, { updateUrl: false });
+  }, [searchParams, loadConversationById]);
 
   const handleSelectConversation = async (conv) => {
     if (!conv?._id || loadingThread) return;
-    setLoadingThread(true);
-    try {
-      const data = await getConversationMessages(conv._id);
-      const loaded = (data?.messages || []).map((m) => ({
-        id: m._id,
-        role: m.role,
-        content: m.content,
-        imageUrl: m.imageUrl || undefined,
-        agentName: m.agentName || conv.agentName || null,
-        pendingActions:
-          Array.isArray(m.pendingActions) && m.pendingActions.length > 0
-            ? m.pendingActions
-            : null,
-        approvalResolved:
-          m.approvalStatus === "approved" || m.approvalStatus === "rejected",
-        approvalDecision:
-          m.approvalStatus === "approved" || m.approvalStatus === "rejected"
-            ? m.approvalStatus
-            : null,
-        isError: Boolean(m.isError),
-      }));
-
-      setMessages(loaded);
-      setActiveConversationId(data?.conversation?._id || conv._id);
-      setSessionId(data?.conversation?.sessionId || conv.sessionId);
-
-      // Sync selected agent if it still exists
-      const targetAgent = data?.conversation?.agentName || "";
-      if (targetAgent && safeAgents.some((a) => a.name === targetAgent)) {
-        dispatch(setSelectedAgent(targetAgent));
-      } else if (!targetAgent) {
-        dispatch(setSelectedAgent(""));
-      }
-
-      if (window.innerWidth < 768) {
-        setHistoryOpen(false);
-      }
-    } catch (error) {
-      console.error("Failed to open conversation:", error);
-    } finally {
-      setLoadingThread(false);
-    }
+    await loadConversationById(conv._id, {
+      updateUrl: true,
+      closeOnMobile: true,
+    });
   };
 
   const handleRenameConversation = async (id, title) => {
@@ -340,12 +424,25 @@ function Home() {
             trimmed,
             selectedAgent,
             attachedUrl || undefined,
-            sessionId
+            sessionId,
+            activeConversationId || undefined
           )
-        : await chat(trimmed, sessionId);
+        : await chat(trimmed, sessionId, activeConversationId || undefined);
 
       if (res?.conversationId) {
+        restoredConvRef.current = res.conversationId;
         setActiveConversationId(res.conversationId);
+        if (searchParams.get("c") !== res.conversationId) {
+          setSearchParams({ c: res.conversationId }, { replace: true });
+        }
+        upsertConversationInList({
+          _id: res.conversationId,
+          title: res.conversationTitle || trimmed.slice(0, 60),
+          agentName: selectedAgent || "",
+          sessionId: res.sessionId || sessionId,
+          lastMessagePreview: (res?.aiResponse || trimmed).slice(0, 140),
+          deltaCount: 2,
+        });
       }
       if (res?.sessionId) {
         setSessionId(res.sessionId);
@@ -362,11 +459,6 @@ function Home() {
           approvalResolved: false,
         },
       ]);
-
-      // Keep history list fresh if open
-      if (historyOpen) {
-        fetchConversations(historySearch);
-      }
     } catch (error) {
       setMessages((prev) => [
         ...prev,
@@ -417,6 +509,7 @@ function Home() {
         agent: agentName || selectedAgent,
         approved,
         sessionId,
+        conversationId: activeConversationId || undefined,
         messageId,
       });
 
@@ -434,8 +527,14 @@ function Home() {
         },
       ]);
 
-      if (historyOpen) {
-        fetchConversations(historySearch);
+      if (activeConversationId) {
+        upsertConversationInList({
+          _id: activeConversationId,
+          agentName: agentName || selectedAgent || "",
+          sessionId,
+          lastMessagePreview: (res?.aiResponse || "").slice(0, 140),
+          deltaCount: 1,
+        });
       }
     } catch (error) {
       setMessages((prev) => [
@@ -466,9 +565,9 @@ function Home() {
         onClose={() => setHistoryOpen(false)}
         conversations={conversations}
         activeConversationId={activeConversationId}
-        loading={historyLoading}
+        loading={historyLoading && conversations.length === 0}
         search={historySearch}
-        onSearchChange={setHistorySearch}
+        onSearchChange={handleHistorySearchChange}
         onSelectConversation={handleSelectConversation}
         onNewChat={handleNewChat}
         onRenameConversation={handleRenameConversation}

@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import { HumanMessage } from "@langchain/core/messages";
 import { Command } from "@langchain/langgraph";
 
-import chatGraph from "../utils/chatGraph.js";
+import { getChatGraph } from "../utils/chatGraph.js";
 import Agent from "../models/agent.model.js";
 import Conversation from "../models/conversation.model.js";
 import Message from "../models/message.model.js";
@@ -26,7 +26,8 @@ const makePreview = (text) => {
   return cleaned.length > 140 ? `${cleaned.slice(0, 137)}...` : cleaned;
 };
 
-const generateSessionId = () => `s_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+const generateSessionId = () =>
+  `s_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
 
 const extractInterruptPayload = (result) => {
   const interrupts = result?.__interrupt__;
@@ -68,110 +69,100 @@ const buildGraphResponse = (result) => {
   };
 };
 
-// Find or create a readable Conversation document mapped to the LangGraph threadId
-const getOrCreateConversation = async ({
+// Atomic single-round-trip upsert of Conversation + parallel insert of turn Messages
+const persistChatTurn = async ({
+  conversationId,
   userId,
   sessionId,
   threadId,
   agent = null,
-  firstMessage = "",
-}) => {
-  let conversation = await Conversation.findOne({ userId, sessionId });
-  if (!conversation) {
-    conversation = await Conversation.create({
-      userId,
-      sessionId,
-      threadId,
-      agentId: agent?._id || null,
-      agentName: agent?.name || "",
-      title: makeTitle(firstMessage),
-      lastMessagePreview: makePreview(firstMessage),
-      messageCount: 0,
-      lastMessageAt: new Date(),
-    });
-  }
-  return conversation;
-};
-
-const recordTurnMessages = async ({
-  conversation,
-  userId,
   userContent,
   imageUrl = null,
+  assistantMessageId,
   assistantContent,
-  agentName = null,
   pendingActions = null,
   approvalStatus = null,
   latencyMs = null,
 }) => {
-  const [userMsg, assistantMsg] = await Message.insertMany([
-    {
-      conversationId: conversation._id,
-      userId,
-      role: "user",
-      content: userContent,
-      imageUrl: imageUrl || null,
-      agentName,
-    },
-    {
-      conversationId: conversation._id,
-      userId,
-      role: "assistant",
-      content: assistantContent,
-      agentName,
-      pendingActions: pendingActions?.length ? pendingActions : undefined,
-      approvalStatus,
-      latencyMs,
-    },
-  ]);
+  const now = new Date();
+  const title = makeTitle(userContent);
+  const preview = makePreview(assistantContent || userContent);
 
-  await Conversation.updateOne(
-    { _id: conversation._id },
-    {
-      $set: {
-        lastMessagePreview: makePreview(assistantContent || userContent),
-        lastMessageAt: new Date(),
+  const ops = [
+    Conversation.updateOne(
+      { _id: conversationId, userId },
+      {
+        $setOnInsert: {
+          _id: conversationId,
+          userId,
+          sessionId,
+          threadId,
+          agentId: agent?._id || null,
+          agentName: agent?.name || "",
+          title,
+          isArchived: false,
+        },
+        $set: {
+          lastMessagePreview: preview,
+          lastMessageAt: now,
+        },
+        $inc: { messageCount: 2 },
       },
-      $inc: { messageCount: 2 },
-    }
-  );
+      { upsert: true }
+    ),
+    Message.insertMany(
+      [
+        {
+          conversationId,
+          userId,
+          role: "user",
+          content: userContent,
+          imageUrl: imageUrl || null,
+          agentName: agent?.name || null,
+        },
+        {
+          _id: assistantMessageId,
+          conversationId,
+          userId,
+          role: "assistant",
+          content: assistantContent,
+          agentName: agent?.name || null,
+          pendingActions: pendingActions?.length ? pendingActions : undefined,
+          approvalStatus,
+          latencyMs,
+        },
+      ],
+      { ordered: true }
+    ),
+  ];
 
-  return { userMsg, assistantMsg };
-};
-
-const logPendingActions = async ({
-  userId,
-  agent,
-  conversationId,
-  pendingActions,
-}) => {
-  if (!Array.isArray(pendingActions) || pendingActions.length === 0) return;
-  try {
-    await ActionLog.insertMany(
-      pendingActions.map((action) => ({
-        userId,
-        agentId: agent?._id || null,
-        agentName: agent?.name || "",
-        conversationId,
-        action: action.name,
-        status: "pending_approval",
-        details: action.args || {},
-      }))
+  if (Array.isArray(pendingActions) && pendingActions.length > 0) {
+    ops.push(
+      ActionLog.insertMany(
+        pendingActions.map((action) => ({
+          userId,
+          agentId: agent?._id || null,
+          agentName: agent?.name || "",
+          conversationId,
+          action: action.name,
+          status: "pending_approval",
+          details: action.args || {},
+        }))
+      )
     );
-  } catch (err) {
-    console.warn("Failed to log pending actions:", err.message);
   }
+
+  await Promise.all(ops);
 };
 
 // ---------------------------------------------------------------------------
-// CHAT ENDPOINTS
+// CHAT ENDPOINTS (Fast path: no blocking DB reads/writes around LLM call)
 // ---------------------------------------------------------------------------
 
 export const chat = async (req, res) => {
   const startedAt = Date.now();
   try {
-    const { message } = req.body;
-    const trimmed = String(message || "").trim();
+    const trimmed = String(req.body.message || "").trim();
     if (!trimmed) {
       return res.status(400).json({ message: "Message is required" });
     }
@@ -181,14 +172,13 @@ export const chat = async (req, res) => {
       : generateSessionId();
     const threadId = `${req.user._id.toString()}:${sessionId}`;
 
-    const conversation = await getOrCreateConversation({
-      userId: req.user._id,
-      sessionId,
-      threadId,
-      firstMessage: trimmed,
-    });
+    const conversationId =
+      req.body.conversationId && mongoose.isValidObjectId(req.body.conversationId)
+        ? new mongoose.Types.ObjectId(req.body.conversationId)
+        : new mongoose.Types.ObjectId();
+    const assistantMessageId = new mongoose.Types.ObjectId();
 
-    const data = await chatGraph.invoke(
+    const data = await getChatGraph().invoke(
       { messages: [new HumanMessage(trimmed)] },
       { configurable: { thread_id: threadId } }
     );
@@ -196,21 +186,27 @@ export const chat = async (req, res) => {
     const lastMessage = extractLastAiContent(data) || "Done.";
     const latencyMs = Date.now() - startedAt;
 
-    const { assistantMsg } = await recordTurnMessages({
-      conversation,
-      userId: req.user._id,
-      userContent: trimmed,
-      assistantContent: lastMessage,
+    // Return answer immediately; persist readable DB records in parallel in background
+    res.status(200).json({
+      aiResponse: lastMessage,
+      conversationId,
+      conversationTitle: makeTitle(trimmed),
+      sessionId,
+      messageId: assistantMessageId,
       latencyMs,
     });
 
-    return res.status(200).json({
-      aiResponse: lastMessage,
-      conversationId: conversation._id,
-      conversationTitle: conversation.title,
+    persistChatTurn({
+      conversationId,
+      userId: req.user._id,
       sessionId,
-      messageId: assistantMsg._id,
+      threadId,
+      userContent: trimmed,
+      assistantMessageId,
+      assistantContent: lastMessage,
       latencyMs,
+    }).catch((err) => {
+      console.error("Background chat persistence error:", err.message);
     });
   } catch (error) {
     console.error("Chat controller error:", error);
@@ -221,8 +217,8 @@ export const chat = async (req, res) => {
 export const agentChat = async (req, res) => {
   const startedAt = Date.now();
   try {
-    const { message, agent, imageUrl } = req.body;
-    const trimmed = String(message || "").trim();
+    const { agent, imageUrl } = req.body;
+    const trimmed = String(req.body.message || "").trim();
     const cleanImageUrl = imageUrl ? String(imageUrl).trim() : null;
 
     if (!trimmed) {
@@ -232,10 +228,13 @@ export const agentChat = async (req, res) => {
       return res.status(400).json({ message: "Agent name is required" });
     }
 
+    // Read from secondaryPreferred so normal agent lookups never stall on primary
     const existingAgent = await Agent.findOne({
       name: agent,
       userId: req.user._id,
-    }).lean();
+    })
+      .read("secondaryPreferred")
+      .lean();
 
     if (!existingAgent) {
       return res.status(404).json({ message: `Agent "${agent}" not found` });
@@ -246,13 +245,11 @@ export const agentChat = async (req, res) => {
       : generateSessionId();
     const threadId = `${req.user._id.toString()}:${existingAgent._id.toString()}:${sessionId}`;
 
-    const conversation = await getOrCreateConversation({
-      userId: req.user._id,
-      sessionId,
-      threadId,
-      agent: existingAgent,
-      firstMessage: trimmed,
-    });
+    const conversationId =
+      req.body.conversationId && mongoose.isValidObjectId(req.body.conversationId)
+        ? new mongoose.Types.ObjectId(req.body.conversationId)
+        : new mongoose.Types.ObjectId();
+    const assistantMessageId = new mongoose.Types.ObjectId();
 
     const graph = await createAgentGraph(existingAgent, req.user._id);
     const config = {
@@ -272,33 +269,36 @@ export const agentChat = async (req, res) => {
     const payload = buildGraphResponse(result);
     const latencyMs = Date.now() - startedAt;
 
-    const { assistantMsg } = await recordTurnMessages({
-      conversation,
+    const persistencePromise = persistChatTurn({
+      conversationId,
       userId: req.user._id,
+      sessionId,
+      threadId,
+      agent: existingAgent,
       userContent: trimmed,
       imageUrl: cleanImageUrl,
+      assistantMessageId,
       assistantContent: payload.aiResponse,
-      agentName: existingAgent.name,
       pendingActions: payload.requiresApproval ? payload.pendingActions : null,
       approvalStatus: payload.requiresApproval ? "pending" : null,
       latencyMs,
     });
 
     if (payload.requiresApproval) {
-      await logPendingActions({
-        userId: req.user._id,
-        agent: existingAgent,
-        conversationId: conversation._id,
-        pendingActions: payload.pendingActions,
+      // Ensure pending approval message & action log exist before user clicks Approve
+      await persistencePromise;
+    } else {
+      persistencePromise.catch((err) => {
+        console.error("Background agent chat persistence error:", err.message);
       });
     }
 
     return res.status(200).json({
       ...payload,
-      conversationId: conversation._id,
-      conversationTitle: conversation.title,
+      conversationId,
+      conversationTitle: makeTitle(trimmed),
       sessionId,
-      messageId: assistantMsg._id,
+      messageId: assistantMessageId,
       latencyMs,
     });
   } catch (error) {
@@ -312,7 +312,8 @@ export const agentChat = async (req, res) => {
 export const approveAgentAction = async (req, res) => {
   const startedAt = Date.now();
   try {
-    const { agent, approved, reason, sessionId, messageId } = req.body;
+    const { agent, approved, reason, sessionId, messageId, conversationId } =
+      req.body;
 
     if (!agent) {
       return res.status(400).json({ message: "Agent name is required" });
@@ -326,7 +327,9 @@ export const approveAgentAction = async (req, res) => {
     const existingAgent = await Agent.findOne({
       name: agent,
       userId: req.user._id,
-    }).lean();
+    })
+      .read("secondaryPreferred")
+      .lean();
 
     if (!existingAgent) {
       return res.status(404).json({ message: `Agent "${agent}" not found` });
@@ -337,110 +340,115 @@ export const approveAgentAction = async (req, res) => {
       ? `${req.user._id.toString()}:${existingAgent._id.toString()}:${cleanSessionId}`
       : `${req.user._id.toString()}:${existingAgent._id.toString()}`;
 
-    const conversation = cleanSessionId
-      ? await Conversation.findOne({
-          userId: req.user._id,
-          sessionId: cleanSessionId,
-        })
-      : null;
+    const validConvId =
+      conversationId && mongoose.isValidObjectId(conversationId)
+        ? new mongoose.Types.ObjectId(conversationId)
+        : null;
 
-    // Update pending message & ActionLog status in DB
     const decisionStatus = approved ? "approved" : "rejected";
+
+    // Update DB status in parallel with graph resume
+    const statusUpdates = [];
     if (messageId && mongoose.isValidObjectId(messageId)) {
-      await Message.updateOne(
-        { _id: messageId, userId: req.user._id },
-        { $set: { approvalStatus: decisionStatus } }
-      );
-    } else if (conversation) {
-      await Message.updateMany(
-        {
-          conversationId: conversation._id,
-          userId: req.user._id,
-          approvalStatus: "pending",
-        },
-        { $set: { approvalStatus: decisionStatus } }
+      statusUpdates.push(
+        Message.updateOne(
+          { _id: messageId, userId: req.user._id },
+          { $set: { approvalStatus: decisionStatus } }
+        )
       );
     }
-
-    if (conversation) {
-      await ActionLog.updateMany(
-        {
-          conversationId: conversation._id,
-          userId: req.user._id,
-          status: "pending_approval",
-        },
-        {
-          $set: {
-            status: approved ? "approved" : "rejected",
-            ...(reason ? { reason: String(reason).trim() } : {}),
+    if (validConvId) {
+      statusUpdates.push(
+        ActionLog.updateMany(
+          {
+            conversationId: validConvId,
+            userId: req.user._id,
+            status: "pending_approval",
           },
-        }
+          {
+            $set: {
+              status: decisionStatus,
+              ...(reason ? { reason: String(reason).trim() } : {}),
+            },
+          }
+        )
       );
     }
 
-    const graph = await createAgentGraph(existingAgent, req.user._id);
-    const config = {
-      configurable: { thread_id: threadId },
-      recursionLimit: 15,
-    };
-
-    const result = await graph.invoke(
-      new Command({
-        resume: {
-          approved,
-          ...(reason ? { reason: String(reason).trim() } : {}),
-        },
-      }),
-      config
+    const graphPromise = createAgentGraph(existingAgent, req.user._id).then(
+      (graph) =>
+        graph.invoke(
+          new Command({
+            resume: {
+              approved,
+              ...(reason ? { reason: String(reason).trim() } : {}),
+            },
+          }),
+          {
+            configurable: { thread_id: threadId },
+            recursionLimit: 15,
+          }
+        )
     );
 
+    const [result] = await Promise.all([graphPromise, ...statusUpdates]);
     const payload = buildGraphResponse(result);
     const latencyMs = Date.now() - startedAt;
+    const assistantMsgId = new mongoose.Types.ObjectId();
 
-    let assistantMsgId = null;
-    if (conversation) {
-      const assistantMsg = await Message.create({
-        conversationId: conversation._id,
-        userId: req.user._id,
-        role: "assistant",
-        content: payload.aiResponse,
-        agentName: existingAgent.name,
-        pendingActions: payload.requiresApproval
-          ? payload.pendingActions
-          : undefined,
-        approvalStatus: payload.requiresApproval ? "pending" : null,
-        latencyMs,
-      });
-      assistantMsgId = assistantMsg._id;
-
-      await Conversation.updateOne(
-        { _id: conversation._id },
-        {
-          $set: {
-            lastMessagePreview: makePreview(payload.aiResponse),
-            lastMessageAt: new Date(),
-          },
-          $inc: { messageCount: 1 },
-        }
-      );
-
-      if (payload.requiresApproval) {
-        await logPendingActions({
-          userId: req.user._id,
-          agent: existingAgent,
-          conversationId: conversation._id,
-          pendingActions: payload.pendingActions,
-        });
-      }
-    }
-
-    return res.status(200).json({
+    res.status(200).json({
       ...payload,
-      conversationId: conversation?._id || null,
+      conversationId: validConvId,
       sessionId: cleanSessionId || null,
       messageId: assistantMsgId,
       latencyMs,
     });
+
+    if (validConvId) {
+      const followUpOps = [
+        Message.create({
+          _id: assistantMsgId,
+          conversationId: validConvId,
+          userId: req.user._id,
+          role: "assistant",
+          content: payload.aiResponse,
+          agentName: existingAgent.name,
+          pendingActions: payload.requiresApproval
+            ? payload.pendingActions
+            : undefined,
+          approvalStatus: payload.requiresApproval ? "pending" : null,
+          latencyMs,
+        }),
+        Conversation.updateOne(
+          { _id: validConvId },
+          {
+            $set: {
+              lastMessagePreview: makePreview(payload.aiResponse),
+              lastMessageAt: new Date(),
+            },
+            $inc: { messageCount: 1 },
+          }
+        ),
+      ];
+      if (payload.requiresApproval) {
+        followUpOps.push(
+          ActionLog.insertMany(
+            payload.pendingActions.map((action) => ({
+              userId: req.user._id,
+              agentId: existingAgent._id,
+              agentName: existingAgent.name,
+              conversationId: validConvId,
+              action: action.name,
+              status: "pending_approval",
+              details: action.args || {},
+            }))
+          )
+        );
+      }
+      Promise.all(followUpOps).catch((err) => {
+        console.error("Background approval persistence error:", err.message);
+      });
+    }
   } catch (error) {
     console.error("Approve agent action error:", error);
     return res.status(500).json({
@@ -450,7 +458,7 @@ export const approveAgentAction = async (req, res) => {
 };
 
 // ---------------------------------------------------------------------------
-// CHAT HISTORY ENDPOINTS (Readable MongoDB collections)
+// CHAT HISTORY ENDPOINTS (Fast single-query reads via secondaryPreferred)
 // ---------------------------------------------------------------------------
 
 export const getConversations = async (req, res) => {
@@ -477,17 +485,19 @@ export const getConversations = async (req, res) => {
       ];
     }
 
-    const [conversations, total] = await Promise.all([
-      Conversation.find(filter)
-        .select(
-          "_id title agentId agentName sessionId lastMessagePreview messageCount lastMessageAt createdAt"
-        )
-        .sort({ lastMessageAt: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .lean(),
-      Conversation.countDocuments(filter),
-    ]);
+    // Fetch limit + 1 to detect hasMore WITHOUT running a second countDocuments query
+    const rows = await Conversation.find(filter)
+      .select(
+        "_id title agentId agentName sessionId lastMessagePreview messageCount lastMessageAt createdAt"
+      )
+      .sort({ lastMessageAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit + 1)
+      .read("secondaryPreferred")
+      .lean();
+
+    const hasMore = rows.length > limit;
+    const conversations = hasMore ? rows.slice(0, limit) : rows;
 
     return res.status(200).json({
       success: true,
@@ -495,8 +505,7 @@ export const getConversations = async (req, res) => {
       pagination: {
         page,
         limit,
-        total,
-        hasMore: page * limit < total,
+        hasMore,
       },
     });
   } catch (error) {
@@ -516,26 +525,27 @@ export const getConversationMessages = async (req, res) => {
       return res.status(400).json({ message: "Invalid conversation ID" });
     }
 
-    const conversation = await Conversation.findOne({
-      _id: conversationId,
-      userId,
-    })
-      .select(
-        "_id title agentId agentName sessionId messageCount lastMessageAt createdAt"
-      )
-      .lean();
+    // Fetch conversation metadata and messages in parallel from nearest healthy shard
+    const [conversation, messages] = await Promise.all([
+      Conversation.findOne({ _id: conversationId, userId })
+        .select(
+          "_id title agentId agentName sessionId messageCount lastMessageAt createdAt"
+        )
+        .read("secondaryPreferred")
+        .lean(),
+      Message.find({ conversationId, userId })
+        .select(
+          "_id role content imageUrl agentName pendingActions approvalStatus isError latencyMs createdAt"
+        )
+        .sort({ createdAt: 1 })
+        .limit(200)
+        .read("secondaryPreferred")
+        .lean(),
+    ]);
 
     if (!conversation) {
       return res.status(404).json({ message: "Conversation not found" });
     }
-
-    const messages = await Message.find({ conversationId, userId })
-      .select(
-        "_id role content imageUrl agentName pendingActions approvalStatus isError latencyMs createdAt"
-      )
-      .sort({ createdAt: 1 })
-      .limit(200)
-      .lean();
 
     return res.status(200).json({
       success: true,
@@ -568,7 +578,9 @@ export const renameConversation = async (req, res) => {
       { $set: { title } },
       { new: true }
     )
-      .select("_id title agentName sessionId lastMessagePreview messageCount lastMessageAt")
+      .select(
+        "_id title agentName sessionId lastMessagePreview messageCount lastMessageAt"
+      )
       .lean();
 
     if (!conversation) {
@@ -602,15 +614,18 @@ export const deleteConversation = async (req, res) => {
       return res.status(404).json({ message: "Conversation not found" });
     }
 
-    await Promise.all([
+    res.status(200).json({
+      success: true,
+      message: "Conversation deleted successfully",
+    });
+
+    // Clean related records & LangGraph checkpoints in the background
+    Promise.all([
       Message.deleteMany({ conversationId, userId }),
       ActionLog.deleteMany({ conversationId, userId }),
       deleteThreadCheckpoints(conversation.threadId),
-    ]);
-
-    return res.status(200).json({
-      success: true,
-      message: "Conversation deleted successfully",
+    ]).catch((err) => {
+      console.warn("Background conversation cleanup warning:", err.message);
     });
   } catch (error) {
     return res.status(500).json({
@@ -631,6 +646,7 @@ export const getActionLogs = async (req, res) => {
     const logs = await ActionLog.find({ userId })
       .sort({ createdAt: -1 })
       .limit(limit)
+      .read("secondaryPreferred")
       .lean();
 
     return res.status(200).json({ success: true, logs });

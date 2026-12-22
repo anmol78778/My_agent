@@ -7,6 +7,7 @@ import cookieParser from "cookie-parser";
 import mongoose from "mongoose";
 import connectDb from "./config/db.js";
 import { closeSharedMongoClient } from "./config/mongoClient.js";
+import { getMcpTools } from "./mcp/langraph-mcp.js";
 import authRouter from "./routes/auth.routes.js";
 import agentRouter from "./routes/agent.routes.js";
 import chatRouter from "./routes/chat.routes.js";
@@ -122,6 +123,10 @@ const startServer = async () => {
     await connectDb();
     httpServer = app.listen(PORT, "0.0.0.0", () => {
       console.log(`Server running on port ${PORT}`);
+      // Warm up MCP stdio server in the background so first agent chat is instant
+      getMcpTools().catch((err) => {
+        console.warn("MCP warmup warning:", err.message);
+      });
     });
   } catch (error) {
     console.error("Startup failed:", error);

@@ -1,19 +1,27 @@
 import api from "@/api";
 
-export const chat = async (message, sessionId) => {
+export const chat = async (message, sessionId, conversationId) => {
   const { data } = await api.post("/api/chat", {
     message,
     ...(sessionId ? { sessionId } : {}),
+    ...(conversationId ? { conversationId } : {}),
   });
   return data;
 };
 
-export const agentChat = async (message, agent, imageUrl, sessionId) => {
+export const agentChat = async (
+  message,
+  agent,
+  imageUrl,
+  sessionId,
+  conversationId
+) => {
   const { data } = await api.post("/api/chat/agent", {
     message,
     agent,
     ...(imageUrl ? { imageUrl } : {}),
     ...(sessionId ? { sessionId } : {}),
+    ...(conversationId ? { conversationId } : {}),
   });
   return data;
 };
@@ -23,6 +31,7 @@ export const approveAgentAction = async ({
   approved,
   reason,
   sessionId,
+  conversationId,
   messageId,
 }) => {
   const { data } = await api.post("/api/chat/agent/approve", {
@@ -30,6 +39,7 @@ export const approveAgentAction = async ({
     approved,
     ...(reason ? { reason } : {}),
     ...(sessionId ? { sessionId } : {}),
+    ...(conversationId ? { conversationId } : {}),
     ...(messageId ? { messageId } : {}),
   });
   return data;

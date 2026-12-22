@@ -8,7 +8,7 @@ import {
   StateGraph,
 } from "@langchain/langgraph";
 import { ToolNode } from "@langchain/langgraph/prebuilt";
-import { sharedCheckpointer } from "../config/mongoClient.js";
+import { getSharedCheckpointer } from "../config/mongoClient.js";
 import {
   AIMessage,
   HumanMessage,
@@ -41,7 +41,15 @@ const llm = new ChatGroq({
   maxRetries: 2,
 });
 
-export const checkpointer = sharedCheckpointer;
+const agentGraphCache = new Map();
+const MAX_CACHED_GRAPHS = 50;
+const GRAPH_CACHE_TTL_MS = 5 * 60_000;
+
+const getGraphCacheKey = (agent, userId) => {
+  const toolsKey = [...(agent?.tools || [])].sort().join(",");
+  const updatedKey = agent?.updatedAt ? new Date(agent.updatedAt).getTime() : 0;
+  return `${userId}:${agent?._id}:${updatedKey}:${toolsKey}`;
+};
 
 const findTool = (tools, names) =>
   tools.find((tool) => names.includes(tool.name));
@@ -467,6 +475,12 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
 };
 
 export const createAgentGraph = async (agent, userId) => {
+  const cacheKey = getGraphCacheKey(agent, userId);
+  const cached = agentGraphCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.graph;
+  }
+
   const mcpTools = await getMcpTools();
   const finalTools = buildAgentTools(mcpTools, agent?.tools || [], userId);
   const enabledToolNames = finalTools.map((t) => t.name);
@@ -630,5 +644,16 @@ INSTAGRAM GUIDELINES:
     workflow.addEdge("chatNode", END);
   }
 
-  return workflow.compile({ checkpointer });
+  const compiled = workflow.compile({ checkpointer: getSharedCheckpointer() });
+
+  if (agentGraphCache.size >= MAX_CACHED_GRAPHS) {
+    const oldestKey = agentGraphCache.keys().next().value;
+    agentGraphCache.delete(oldestKey);
+  }
+  agentGraphCache.set(cacheKey, {
+    graph: compiled,
+    expiresAt: Date.now() + GRAPH_CACHE_TTL_MS,
+  });
+
+  return compiled;
 };

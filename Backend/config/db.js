@@ -12,11 +12,14 @@ const connectDb = async ({ quiet = false, retries = 5 } = {}) => {
     try {
       await mongoose.connect(process.env.MONGODB_URI, {
         family: 4,
-        serverSelectionTimeoutMS: 20000,
-        connectTimeoutMS: 20000,
+        serverSelectionTimeoutMS: 10000,
+        connectTimeoutMS: 10000,
+        socketTimeoutMS: 45000,
+        heartbeatFrequencyMS: 10000,
+        readPreference: "primaryPreferred",
         maxPoolSize: 20,
-        minPoolSize: 1,
-        maxIdleTimeMS: 30000,
+        minPoolSize: 2,
+        maxIdleTimeMS: 60000,
       });
 
       if (!quiet) {
@@ -33,7 +36,7 @@ const connectDb = async ({ quiet = false, retries = 5 } = {}) => {
         error.message || error
       );
       if (attempt < retries) {
-        const delayMs = Math.min(2000 * attempt, 8000);
+        const delayMs = Math.min(1500 * attempt, 5000);
         if (!quiet) {
           console.log(`Retrying MongoDB connection in ${delayMs / 1000}s...`);
         }

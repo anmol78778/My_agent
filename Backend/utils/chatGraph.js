@@ -8,10 +8,11 @@ import {
 import { SystemMessage } from "@langchain/core/messages";
 import dotenv from "dotenv";
 import { fileURLToPath } from "node:url";
-import { sharedCheckpointer } from "../config/mongoClient.js";
+import { getSharedCheckpointer } from "../config/mongoClient.js";
 
 dotenv.config({
   path: fileURLToPath(new URL("../.env", import.meta.url)),
+  quiet: true,
 });
 
 const llm = new ChatGroq({
@@ -20,8 +21,6 @@ const llm = new ChatGroq({
   temperature: 0,
   maxRetries: 2,
 });
-
-const checkpointer = sharedCheckpointer;
 
 const chatNode = async (state) => {
   const recentMessages = state.messages.slice(-10);
@@ -42,6 +41,16 @@ const workflow = new StateGraph(MessagesAnnotation)
   .addEdge(START, "chatNode")
   .addEdge("chatNode", END);
 
-const chatGraph = workflow.compile({ checkpointer });
+let compiledChatGraph = null;
 
-export default chatGraph;
+// Compile lazily so Mongoose's shared MongoClient is already connected
+export const getChatGraph = () => {
+  if (!compiledChatGraph) {
+    compiledChatGraph = workflow.compile({
+      checkpointer: getSharedCheckpointer(),
+    });
+  }
+  return compiledChatGraph;
+};
+
+export default getChatGraph;
