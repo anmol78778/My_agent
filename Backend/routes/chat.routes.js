@@ -1,10 +1,15 @@
-import express from 'express'
-import protect from '../middleware/protect.js';
-import { agentChat, chat } from '../controllers/chat.controller.js';
+import express from "express";
+import protect from "../middleware/protect.js";
+import {
+  agentChat,
+  approveAgentAction,
+  chat,
+} from "../controllers/chat.controller.js";
 
-const chatRouter=express.Router();
+const chatRouter = express.Router();
 
-chatRouter.post("/",protect,chat)
-chatRouter.post("/agent",protect,agentChat)
+chatRouter.post("/", protect, chat);
+chatRouter.post("/agent", protect, agentChat);
+chatRouter.post("/agent/approve", protect, approveAgentAction);
 
-export default chatRouter
+export default chatRouter;

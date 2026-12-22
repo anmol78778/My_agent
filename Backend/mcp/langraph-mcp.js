@@ -2,29 +2,41 @@ import { MCPAdapter } from "@langchain/mcp-adapters";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// import { getMcpTools } from "../mcp/langraph-mcp.js";
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const serverPath = path.join(__dirname, "server.js");
 
-const _fileName=fileURLToPath(import.meta.url)
-const dirName=path.dirname(_fileName)
+let adapterInstance = null;
+let cachedToolsPromise = null;
 
-console.log(dirName)
-const serverPath=path.join(dirName,"server.js")
+const getAdapter = () => {
+  if (!adapterInstance) {
+    adapterInstance = new MCPAdapter({
+      servers: {
+        automate: {
+          transport: "stdio",
+          command: process.execPath,
+          args: [serverPath],
+        },
+      },
+    });
+  }
+  return adapterInstance;
+};
 
-const adapter = new MCPAdapter({
-  servers: {
-     automate: {
-        transport:"stdio",
-        command: process.execPath,
-        args:[serverPath]
-     }
+export const getMcpTools = async ({ forceRefresh = false } = {}) => {
+  if (cachedToolsPromise && !forceRefresh) {
+    return cachedToolsPromise;
+  }
 
-  },
-});
+  cachedToolsPromise = getAdapter()
+    .listTools()
+    .catch((error) => {
+      // Reset cache so subsequent requests can retry cleanly
+      cachedToolsPromise = null;
+      adapterInstance = null;
+      throw error;
+    });
 
-export const getMcpTools=async ()=>{
-    const tools=await adapter.listTools()
-    console.log(tools.map((tool)=>tool.name))
-
-    return tools
-}
-
+  return cachedToolsPromise;
+};

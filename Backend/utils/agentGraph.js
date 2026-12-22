@@ -1,310 +1,640 @@
-import { ChatGroq } from "@langchain/groq"
-import { StateSchema, MessagesValue, StateGraph, START, END, MessagesAnnotation } from "@langchain/langgraph";
-import { ToolNode, toolsCondition } from "@langchain/langgraph/prebuilt";
+import { ChatGroq } from "@langchain/groq";
+import {
+  Command,
+  END,
+  interrupt,
+  MessagesAnnotation,
+  START,
+  StateGraph,
+} from "@langchain/langgraph";
+import { ToolNode } from "@langchain/langgraph/prebuilt";
 import { MongoClient } from "mongodb";
 import { MongoDBSaver } from "@langchain/langgraph-checkpoint-mongodb";
-
+import {
+  AIMessage,
+  HumanMessage,
+  SystemMessage,
+  ToolMessage,
+} from "@langchain/core/messages";
+import { DynamicStructuredTool } from "@langchain/core/tools";
+import { z } from "zod";
+import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
 import { fileURLToPath } from "node:url";
-import { SystemMessage } from "@langchain/core/messages";
+
 import { getMcpTools } from "../mcp/langraph-mcp.js";
-import { DynamicStructuredTool } from "@langchain/core/tools";
-import z from "zod";
-import jwt from 'jsonwebtoken'
+import {
+  APPROVAL_TOOL_NAMES,
+  DEFAULT_TIMEZONE,
+  MCP_JWT_AUDIENCE,
+  MCP_JWT_ISSUER,
+  TOOL_IDS,
+} from "../config/constants.js";
+
 dotenv.config({
-    path: fileURLToPath(
-        new URL("../.env", import.meta.url)
-    )
+  path: fileURLToPath(new URL("../.env", import.meta.url)),
 });
 
 const llm = new ChatGroq({
-    model: "openai/gpt-oss-120b",
-    apiKey: process.env.GROQ_API_KEY,
-    temperature: 0,
-    maxTokens: undefined,
-    maxRetries: 2,
-    // other params...
-})
+  model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
+  apiKey: process.env.GROQ_API_KEY,
+  temperature: 0,
+  maxRetries: 2,
+});
 
-const client = new MongoClient(process.env.MONGODB_URI);
-const checkpointer = new MongoDBSaver({ client, dbName: "langgraph" });
-const findTool = (tools, names) => {
-    return tools.find((tool) => names?.includes(tool.name))
-}
+const client = new MongoClient(process.env.MONGODB_URI, {
+  family: 4,
+  serverSelectionTimeoutMS: 20000,
+  connectTimeoutMS: 20000,
+});
+export const checkpointer = new MongoDBSaver({ client, dbName: "langgraph" });
 
+const findTool = (tools, names) =>
+  tools.find((tool) => names.includes(tool.name));
 
+const makeAuthToken = (userId) =>
+  jwt.sign({}, process.env.MCP_AUTH_SECRET, {
+    algorithm: "HS256",
+    subject: String(userId),
+    expiresIn: "2m",
+    issuer: MCP_JWT_ISSUER,
+    audience: MCP_JWT_AUDIENCE,
+  });
 
+const normalizeToolOutput = (result) => {
+  if (typeof result === "string") return result;
+  if (Array.isArray(result)) {
+    const textParts = result
+      .map((item) => (typeof item === "string" ? item : item?.text || JSON.stringify(item)))
+      .filter(Boolean);
+    return textParts.join("\n");
+  }
+  return JSON.stringify(result);
+};
 
-const makeAuthToken = (userId) => {
-    return jwt.sign({}, process.env.MCP_AUTH_SECRET, {
-        algorithm: "HS256",
-        subject: String(userId),
-        expiresIn: "2m",
-        issuer: "Automate AI Mcp",
-        audience: "automate-mcp-server"
-    })
-}
+// Safe recursive-descent arithmetic evaluator (no eval / Function)
+const evaluateMathExpression = (raw) => {
+  const expr = String(raw || "").replace(/\s+/g, "");
+  if (!/^[0-9+\-*/().^%]+$/.test(expr)) {
+    throw new Error("Only numbers and basic operators (+, -, *, /, %, ^, parentheses) are allowed.");
+  }
 
+  let pos = 0;
+  const peek = () => expr[pos];
+  const consume = () => expr[pos++];
 
-const limitMessageContext = (message, maxChars = 4000) => {
-    if (typeof message.content !== "string") {
-        return message
+  const parseExpression = () => {
+    let value = parseTerm();
+    while (peek() === "+" || peek() === "-") {
+      const op = consume();
+      const right = parseTerm();
+      value = op === "+" ? value + right : value - right;
+    }
+    return value;
+  };
+
+  const parseTerm = () => {
+    let value = parsePower();
+    while (peek() === "*" || peek() === "/" || peek() === "%") {
+      const op = consume();
+      const right = parsePower();
+      if ((op === "/" || op === "%") && right === 0) {
+        throw new Error("Division by zero");
+      }
+      if (op === "*") value *= right;
+      else if (op === "/") value /= right;
+      else value %= right;
+    }
+    return value;
+  };
+
+  const parsePower = () => {
+    let base = parseUnary();
+    if (peek() === "^") {
+      consume();
+      const exponent = parsePower();
+      base = Math.pow(base, exponent);
+    }
+    return base;
+  };
+
+  const parseUnary = () => {
+    if (peek() === "+") {
+      consume();
+      return parseUnary();
+    }
+    if (peek() === "-") {
+      consume();
+      return -parseUnary();
+    }
+    return parsePrimary();
+  };
+
+  const parsePrimary = () => {
+    if (peek() === "(") {
+      consume();
+      const value = parseExpression();
+      if (consume() !== ")") {
+        throw new Error("Unmatched opening parenthesis");
+      }
+      return value;
+    }
+    const start = pos;
+    while (/[0-9.]/.test(peek() || "")) {
+      consume();
+    }
+    if (start === pos) {
+      throw new Error(`Unexpected character at position ${pos}`);
+    }
+    const num = Number(expr.slice(start, pos));
+    if (!Number.isFinite(num)) {
+      throw new Error("Invalid number");
+    }
+    return num;
+  };
+
+  const result = parseExpression();
+  if (pos !== expr.length) {
+    throw new Error("Unexpected trailing characters in expression");
+  }
+  if (!Number.isFinite(result)) {
+    throw new Error("Calculation resulted in a non-finite number");
+  }
+  return result;
+};
+
+// Truncate long ToolMessage / HumanMessage content WITHOUT breaking LangChain message instances
+const limitMessageContext = (message, maxChars = 6000) => {
+  if (!message || typeof message.content !== "string") {
+    return message;
+  }
+  if (message.content.length <= maxChars) {
+    return message;
+  }
+  const truncated = `${message.content.slice(0, maxChars)}\n[content truncated due to length]`;
+
+  if (message._getType?.() === "tool") {
+    return new ToolMessage({
+      content: truncated,
+      tool_call_id: message.tool_call_id,
+      name: message.name,
+    });
+  }
+  if (message._getType?.() === "human") {
+    return new HumanMessage(truncated);
+  }
+  if (message._getType?.() === "ai") {
+    return new AIMessage({
+      content: truncated,
+      tool_calls: message.tool_calls,
+    });
+  }
+  return message;
+};
+
+// Keep a clean recent window that never starts on an orphaned ToolMessage
+const buildRecentMessages = (messages = [], maxMessages = 14) => {
+  let slice = messages.slice(-maxMessages);
+  while (slice.length > 0 && slice[0]?._getType?.() === "tool") {
+    slice = slice.slice(1);
+  }
+  return slice.map((msg) => limitMessageContext(msg));
+};
+
+const isToolEnabled = (enabledSet, toolId) => {
+  if (!enabledSet || enabledSet.size === 0) return false;
+  return enabledSet.has(toolId);
+};
+
+const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
+  const enabledSet = new Set(Array.isArray(enabledToolIds) ? enabledToolIds : []);
+  const finalTools = [];
+
+  // Calculator (local safe tool)
+  if (isToolEnabled(enabledSet, TOOL_IDS.CALCULATOR)) {
+    finalTools.push(
+      new DynamicStructuredTool({
+        name: "calculator",
+        description:
+          "Evaluate mathematical arithmetic expressions accurately (supports +, -, *, /, %, ^, and parentheses).",
+        schema: z.object({
+          expression: z.string().trim().min(1).max(200).describe("Math expression, e.g. '(125 * 1.18) + 40'"),
+        }),
+        func: async ({ expression }) => {
+          try {
+            const value = evaluateMathExpression(expression);
+            return JSON.stringify({ success: true, expression, result: value });
+          } catch (error) {
+            return JSON.stringify({ success: false, error: error.message });
+          }
+        },
+      })
+    );
+  }
+
+  // Web search
+  const webSearchMCPTool = findTool(mcpTools, ["web_search", "automate_web_search"]);
+  if (webSearchMCPTool && isToolEnabled(enabledSet, TOOL_IDS.WEB_SEARCH)) {
+    finalTools.push(
+      new DynamicStructuredTool({
+        name: "web_search",
+        description:
+          "Search the web for current information, weather, tutorials, and latest news.",
+        schema: z.object({
+          query: z.string().trim().min(1).max(500).describe("Search query"),
+        }),
+        func: async ({ query }) => {
+          const result = await webSearchMCPTool.invoke({ query });
+          return normalizeToolOutput(result);
+        },
+      })
+    );
+  }
+
+  // Gmail Read: list_emails & read_email
+  const listEmailsMCPTool = findTool(mcpTools, ["list_emails", "automate_list_emails"]);
+  const readEmailMCPTool = findTool(mcpTools, ["read_email", "automate_read_email"]);
+  if (isToolEnabled(enabledSet, TOOL_IDS.GMAIL_READ)) {
+    if (listEmailsMCPTool) {
+      finalTools.push(
+        new DynamicStructuredTool({
+          name: "list_emails",
+          description:
+            "Search or list emails in the user's connected Gmail account. Use 'in:inbox' for inbox or 'is:unread' for unread emails.",
+          schema: z.object({
+            query: z.string().trim().max(500).default("in:inbox").describe("Gmail search query"),
+            maxResults: z.number().int().min(1).max(25).default(10).describe("Maximum emails to return"),
+          }),
+          func: async ({ query, maxResults }) => {
+            const authToken = makeAuthToken(userId);
+            const result = await listEmailsMCPTool.invoke({ authToken, query, maxResults });
+            return normalizeToolOutput(result);
+          },
+        })
+      );
     }
 
-    if (message.content.length <= maxChars) {
-        return message
+    if (readEmailMCPTool) {
+      finalTools.push(
+        new DynamicStructuredTool({
+          name: "read_email",
+          description:
+            "Read the full body and metadata of a Gmail email using its messageId. Call list_emails first if you do not have the messageId.",
+          schema: z.object({
+            messageId: z.string().trim().min(1).describe("Gmail message ID"),
+          }),
+          func: async ({ messageId }) => {
+            const authToken = makeAuthToken(userId);
+            const result = await readEmailMCPTool.invoke({ authToken, messageId });
+            return normalizeToolOutput(result);
+          },
+        })
+      );
     }
+  }
 
-    return {
-        ...message,
-        content: message.content.slice(0, 4000) + `/n[content truncated due to length]`
+  // Gmail Send: send_email (approval required)
+  const sendEmailMCPTool = findTool(mcpTools, ["send_email", "automate_send_email"]);
+  if (sendEmailMCPTool && isToolEnabled(enabledSet, TOOL_IDS.GMAIL_SEND)) {
+    finalTools.push(
+      new DynamicStructuredTool({
+        name: "send_email",
+        description:
+          "Send an email through the user's connected Gmail account. Infer a clear subject and body. Ask for recipient email only if missing. Never ask for tokens/passwords. The app automatically requests user approval before sending.",
+        schema: z.object({
+          to: z.string().email().describe("Recipient email address"),
+          subject: z.string().trim().min(1).max(200).describe("Email subject"),
+          body: z.string().trim().min(1).max(10000).describe("Plain text email body"),
+          cc: z.string().email().optional().describe("Optional CC email address"),
+          bcc: z.string().email().optional().describe("Optional BCC email address"),
+          threadId: z.string().trim().min(1).optional().describe("Optional Gmail thread ID when replying"),
+          inReplyTo: z.string().trim().min(1).optional().describe("Optional Message-ID header when replying"),
+        }),
+        func: async (args) => {
+          const authToken = makeAuthToken(userId);
+          const result = await sendEmailMCPTool.invoke({ authToken, ...args });
+          return normalizeToolOutput(result);
+        },
+      })
+    );
+  }
+
+  // Calendar Read: list_calendar_events
+  const listEventsMCPTool = findTool(mcpTools, [
+    "list_calendar_events",
+    "automate_list_calendar_events",
+  ]);
+  if (listEventsMCPTool && isToolEnabled(enabledSet, TOOL_IDS.CALENDAR_READ)) {
+    finalTools.push(
+      new DynamicStructuredTool({
+        name: "list_calendar_events",
+        description:
+          "List upcoming or date-range events from the user's primary Google Calendar.",
+        schema: z.object({
+          timeMin: z.string().datetime({ offset: true }).optional().describe("ISO 8601 start filter with timezone offset"),
+          timeMax: z.string().datetime({ offset: true }).optional().describe("ISO 8601 end filter with timezone offset"),
+          maxResults: z.number().int().min(1).max(50).default(10).describe("Maximum events to return"),
+          query: z.string().trim().max(200).optional().describe("Optional search text"),
+          timeZone: z.string().trim().min(1).default(DEFAULT_TIMEZONE).describe("IANA timezone"),
+        }),
+        func: async (args) => {
+          const authToken = makeAuthToken(userId);
+          const result = await listEventsMCPTool.invoke({ authToken, ...args });
+          return normalizeToolOutput(result);
+        },
+      })
+    );
+  }
+
+  // Calendar Create: create_calendar_event (approval required)
+  const createEventMCPTool = findTool(mcpTools, [
+    "create_calendar_event",
+    "automate_create_calendar_event",
+    "create_calender_event",
+    "automate_create_calender_event",
+  ]);
+  if (createEventMCPTool && isToolEnabled(enabledSet, TOOL_IDS.CALENDAR_CREATE)) {
+    finalTools.push(
+      new DynamicStructuredTool({
+        name: "create_calendar_event",
+        description:
+          "Create an event in the user's primary Google Calendar. Default duration: 30 minutes. Default timezone: Asia/Kolkata. Always use ISO 8601 date-time with explicit offset (+05:30). The app automatically requests user approval before creating.",
+        schema: z.object({
+          summary: z.string().trim().min(1).max(200).describe("Event title"),
+          description: z.string().trim().max(5000).optional().describe("Event description"),
+          location: z.string().trim().max(500).optional().describe("Event location or meeting link"),
+          startDateTime: z.string().datetime({ offset: true }).describe("ISO 8601 start datetime with offset"),
+          endDateTime: z.string().datetime({ offset: true }).describe("ISO 8601 end datetime with offset"),
+          timeZone: z.string().trim().min(1).default(DEFAULT_TIMEZONE).describe("IANA timezone"),
+          attendees: z.array(z.string().email()).max(20).optional().describe("Attendee email addresses"),
+        }),
+        func: async (args) => {
+          const authToken = makeAuthToken(userId);
+          const result = await createEventMCPTool.invoke({ authToken, ...args });
+          return normalizeToolOutput(result);
+        },
+      })
+    );
+  }
+
+  // Calendar Delete: delete_calendar_event (approval required)
+  const deleteEventMCPTool = findTool(mcpTools, [
+    "delete_calendar_event",
+    "automate_delete_calendar_event",
+  ]);
+  if (deleteEventMCPTool && isToolEnabled(enabledSet, TOOL_IDS.CALENDAR_DELETE)) {
+    finalTools.push(
+      new DynamicStructuredTool({
+        name: "delete_calendar_event",
+        description:
+          "Delete an event from the user's primary Google Calendar by eventId. Call list_calendar_events first if you don't know the eventId. The app automatically requests user approval before deleting.",
+        schema: z.object({
+          eventId: z.string().trim().min(1).describe("Google Calendar event ID"),
+          summary: z.string().trim().max(200).optional().describe("Event title for display on approval card"),
+        }),
+        func: async (args) => {
+          const authToken = makeAuthToken(userId);
+          const result = await deleteEventMCPTool.invoke({ authToken, ...args });
+          return normalizeToolOutput(result);
+        },
+      })
+    );
+  }
+
+  // Instagram Read: get_instagram_profile & list_instagram_media
+  const igProfileMCPTool = findTool(mcpTools, [
+    "get_instagram_profile",
+    "automate_get_instagram_profile",
+  ]);
+  const igMediaMCPTool = findTool(mcpTools, [
+    "list_instagram_media",
+    "automate_list_instagram_media",
+  ]);
+  if (isToolEnabled(enabledSet, TOOL_IDS.INSTAGRAM_READ)) {
+    if (igProfileMCPTool) {
+      finalTools.push(
+        new DynamicStructuredTool({
+          name: "get_instagram_profile",
+          description:
+            "Get profile details and statistics (followers, following, post count, bio) of the user's connected Instagram Business/Creator account.",
+          schema: z.object({}),
+          func: async () => {
+            const authToken = makeAuthToken(userId);
+            const result = await igProfileMCPTool.invoke({ authToken });
+            return normalizeToolOutput(result);
+          },
+        })
+      );
     }
-}
+    if (igMediaMCPTool) {
+      finalTools.push(
+        new DynamicStructuredTool({
+          name: "list_instagram_media",
+          description:
+            "List recent posts from the user's connected Instagram Business/Creator account.",
+          schema: z.object({
+            limit: z.number().int().min(1).max(25).default(10).describe("Number of posts to fetch"),
+          }),
+          func: async ({ limit }) => {
+            const authToken = makeAuthToken(userId);
+            const result = await igMediaMCPTool.invoke({ authToken, limit });
+            return normalizeToolOutput(result);
+          },
+        })
+      );
+    }
+  }
+
+  // Instagram Publish: publish_instagram_image (approval required)
+  const publishIgMCPTool = findTool(mcpTools, [
+    "publish_instagram_image",
+    "automate_publish_instagram_image",
+  ]);
+  if (publishIgMCPTool && isToolEnabled(enabledSet, TOOL_IDS.INSTAGRAM_PUBLISH)) {
+    finalTools.push(
+      new DynamicStructuredTool({
+        name: "publish_instagram_image",
+        description:
+          "Publish an image post to the user's connected Instagram Business/Creator account. ONLY call when the user explicitly requests publishing/posting/sharing to Instagram and a public HTTPS image URL is provided. The app automatically requests user approval before publishing.",
+        schema: z.object({
+          imageUrl: z.string().url().describe("Publicly accessible HTTPS URL of the image"),
+          caption: z.string().trim().max(2200).optional().describe("Instagram post caption"),
+        }),
+        func: async (args) => {
+          const authToken = makeAuthToken(userId);
+          const result = await publishIgMCPTool.invoke({ authToken, ...args });
+          return normalizeToolOutput(result);
+        },
+      })
+    );
+  }
+
+  return finalTools;
+};
+
 export const createAgentGraph = async (agent, userId) => {
-    const mcpTools = await getMcpTools()
-    console.log("MCP Tools:", mcpTools.map((tool) => tool.name))
+  const mcpTools = await getMcpTools();
+  const finalTools = buildAgentTools(mcpTools, agent?.tools || [], userId);
+  const enabledToolNames = finalTools.map((t) => t.name);
 
+  const model = finalTools.length > 0 ? llm.bindTools(finalTools) : llm;
 
-    const webSearchMCPTool = findTool(mcpTools, ["web_search", "automate_web_search"])
-    const sendEmailMCPTool = findTool(mcpTools, ["send_email", "automate_send_email"])
+  const currentDateTime = new Intl.DateTimeFormat("en-IN", {
+    timeZone: DEFAULT_TIMEZONE,
+    dateStyle: "full",
+    timeStyle: "long",
+  }).format(new Date());
 
-    const finalTools = []
-    if (webSearchMCPTool) {
-        finalTools.push(
-            new DynamicStructuredTool(
-                {
-                    name: "web_search",
-                    description: "search the web for current information, tutorials, and news",
-                    schema: z.object({
-                        query: z.string().describe("The search query to find information on the web")
-                    }),
-                    func: async ({ query }) => {
-                        try {
-                            const result = await webSearchMCPTool.invoke({ query })
-                            console.log("Web search result:", result)
-                            return result
-                        } catch (error) {
-                            console.error("Error occurred while searching the web:", error)
-                            throw error
-                        }
-                    }
-                }
-            )
-        )
-    }
+  const allToolLabels = {
+    [TOOL_IDS.CALCULATOR]: "Calculator",
+    [TOOL_IDS.WEB_SEARCH]: "Web Search",
+    [TOOL_IDS.GMAIL_READ]: "Read Gmail",
+    [TOOL_IDS.GMAIL_SEND]: "Send Gmail",
+    [TOOL_IDS.CALENDAR_READ]: "Read Calendar",
+    [TOOL_IDS.CALENDAR_CREATE]: "Create Calendar Events",
+    [TOOL_IDS.CALENDAR_DELETE]: "Delete Calendar Events",
+    [TOOL_IDS.INSTAGRAM_READ]: "Read Instagram",
+    [TOOL_IDS.INSTAGRAM_PUBLISH]: "Publish to Instagram",
+  };
+  const enabledToolIdsSet = new Set(Array.isArray(agent?.tools) ? agent.tools : []);
+  const disabledToolLabels = Object.entries(allToolLabels)
+    .filter(([id]) => !enabledToolIdsSet.has(id))
+    .map(([, label]) => label);
 
-    if (sendEmailMCPTool) {
-        finalTools.push(
-            new DynamicStructuredTool(
-                {
-                    name: "send_email",
-                    description: `Send an email using the authenticated user's connected Gmail account.
+  const systemPrompt = `You are ${agent?.name || "AutoMate AI"}, an intelligent personal automation assistant.
 
-Infer a suitable email subject and body from the user's request.
+AGENT INSTRUCTIONS:
+${agent?.instructions || "Help users with their daily tasks accurately and efficiently."}
 
-If the user says "send an email and say hello":
-- Subject: Hello
-- Body: hello
-
-Ask for the recipient email only if it is missing and cannot be
-inferred from the conversation.
-
-Never ask for authentication tokens, API keys, passwords, or user IDs.
-
-The application will request explicit approval before sending the email.`,
-                    schema: z.object({
-                        to: z.string().email().describe("recipient email address"),
-                        subject: z.string().trim().min(1).max(200).describe("email subject"),
-                        body: z.string().trim().min(1).max(2000).describe("email body")
-                    }),
-                    func: async ({to,subject,body }) => {
-                        try {
-                            const authToken=makeAuthToken(userId)
-                            const result = await sendEmailMCPTool.invoke({ authToken,to,subject ,body})
-                            console.log("Web search result:", result)
-                            return result
-                        } catch (error) {
-                            console.error("Error occurred while searching the web:", error)
-                            throw error
-                        }
-                    }
-                }
-            )
-        )
-    }
-
-
-    const llmWithTools = llm.bindTools(finalTools)
-
-    const currentDateTime = new Intl.DateTimeFormat("en-IN", {
-        timeZone: "Asia/Kolkata",
-        dateStyle: "full",
-        timeStyle: "long"
-    }).format(new Date());
-
-
-
-    const systemPrompt = `
-You are AutoMate AI, an intelligent personal assistant.
-
-${agent.instructions || "Help users with their daily tasks accurately and efficiently."}
-
+${agent?.knowledgeBase ? `KNOWLEDGE BASE:\n${agent.knowledgeBase}\n` : ""}
 CURRENT TIME:
 - Current date/time: ${currentDateTime}
-- Timezone: Asia/Kolkata.
-- Resolve relative dates such as today and tomorrow using this timestamp.
+- Timezone: ${DEFAULT_TIMEZONE} (UTC+05:30).
+- Resolve relative dates such as "today", "tomorrow", or "next Monday" using this timestamp.
+
+ENABLED TOOLS:
+${enabledToolNames.length > 0 ? enabledToolNames.join(", ") : "None"}
+
+DISABLED TOOLS (not enabled on this agent):
+${disabledToolLabels.length > 0 ? disabledToolLabels.join(", ") : "None"}
 
 GENERAL RULES:
 - Be concise, helpful, and accurate.
-- Never fabricate information or tool results.
-- Infer parameters when sufficient information is available.
+- Never fabricate information or tool outputs.
+- Infer parameters whenever sufficient information is available.
 - Ask questions only when essential details are missing.
-- Use tools whenever the user requests an action.
-- Never claim an action succeeded without tool confirmation.
+- Never claim an action succeeded unless confirmed by a tool result.
+- Never ask for API keys, tokens, passwords, or user IDs.
+- ALWAYS invoke the requested tool fresh when the user asks to perform an action again — NEVER assume an earlier tool error (such as unauthorized_client, expired token, or disabled API) is still occurring, because the user may have just fixed it.
+- If the user asks for an action whose tool is in DISABLED TOOLS, clearly tell them which tool name to enable on "${agent?.name || "this agent"}" via **My Agents → Edit** (do NOT just say you lack the capability).
 
+APPROVAL WORKFLOW:
+- Sending emails (send_email), creating calendar events (create_calendar_event), deleting calendar events (delete_calendar_event), and publishing Instagram images (publish_instagram_image) are automatically paused by the application for user approval via an approval card.
+- Do NOT ask the user to say "yes/confirm" in chat before calling those tools — call the tool directly once you have all required parameters so the approval card appears.
+- If a tool call is cancelled/rejected by the user, acknowledge the cancellation politely and do not retry unless asked.
 
-
-
-WEB SEARCH:
-
-- You have access to a web_search tool.
-- Use web_search whenever the user asks for
-  current information, weather, latest news,
-  recent events, or information requiring
-  internet access.
-- Always include the relevant location in
-  weather search queries.
-- Never claim that you cannot access real-time
-  information when web_search is available.
-- Wait for the search result before answering.
-- Use the returned information to prepare
-  your final response.
-- Never invent search results.
-
-
-GMAIL:
-- Use list_emails to search or retrieve emails.
-- Use "in:inbox" for inbox emails and "is:unread" for unread emails.
-- Use Gmail search syntax for sender and subject filters.
-- Use read_email to retrieve email content.
-- If a message ID is unknown, call list_emails first.
+GMAIL GUIDELINES:
+- Use list_emails to search emails ('in:inbox', 'is:unread', 'from:...', 'subject:...').
+- Use read_email after obtaining a messageId from list_emails.
 - Summarize only retrieved email content.
-- Reading emails is read-only.
-- Use send_email when sufficient details are available.
-- Ask for the recipient if it cannot be inferred.
-- Never request passwords, tokens, or API keys.
 
-GOOGLE CALENDAR:
-- Use list_calendar_events to retrieve events.
-- Use create_calendar_event when sufficient details are available.
-- Default event duration: 30 minutes.
-- Resolve relative dates using the current timestamp.
-- Use ISO 8601 date-time with explicit timezone offset.
-- Set timezone to Asia/Kolkata.
-- Ask only for essential missing details.
+CALENDAR GUIDELINES:
+- Use list_calendar_events to view events or find event IDs before deleting.
+- Default event duration is 30 minutes if not specified.
+- Always format startDateTime and endDateTime as ISO 8601 strings with explicit timezone offset (e.g. 2026-12-23T15:00:00+05:30).
 
-APPROVAL:
-- The application handles approval through approval cards.
-- Never ask for approval in chat when the application handles it.
-- Never claim an action succeeded before tool confirmation.
+INSTAGRAM GUIDELINES:
+- Use get_instagram_profile / list_instagram_media for read-only account queries.
+- Use publish_instagram_image ONLY when the user explicitly asks to post/publish an image AND a public HTTPS image URL is provided. If the image URL is missing, ask the user for it.
+`;
 
-INSTAGRAM:
-- Use publish_instagram_image ONLY when the latest user message explicitly requests publishing, posting, sharing, or uploading an image to Instagram.
-- An uploaded image or caption request alone is NOT publishing permission.
-- If publishing is requested but the image URL is missing, ask for the image.
-- Application approval is required before publishing.
-- Never claim publication without tool confirmation.
+  const chatNode = async (state) => {
+    const recentMessages = buildRecentMessages(state.messages, 14);
+    const response = await model.invoke([
+      new SystemMessage(systemPrompt),
+      ...recentMessages,
+    ]);
+    return { messages: [response] };
+  };
 
-IMAGE ANALYSIS:
-- Use analyze_image when an image question or upload requires analysis and an image URL is available.
-- Describe uploaded images when no question is provided.
-- Never publish an image just because it was uploaded.
-- Never claim image analysis succeeded if it failed.
+  const toolNode = finalTools.length > 0 ? new ToolNode(finalTools) : null;
 
-IMPORTANT:
-- Use available application tools and MCP tools
-  whenever they are relevant to the user's request.
-  - Never invent tool outputs.
-  - Keep responses clear and concise.
-  `;
+  const actionApprovalNode = async (state) => {
+    const messages = state.messages || [];
+    const lastMessage = messages[messages.length - 1];
+    const pendingCalls = (lastMessage?.tool_calls || []).map((call) => ({
+      id: call.id,
+      name: call.name,
+      args: call.args,
+    }));
 
-    // - Prefer the application's provided tools over raw MCP tool names.
+    const decision = interrupt({
+      type: "tool_approval",
+      pendingActions: pendingCalls,
+    });
 
-    const approvalTools = new Set([
-        "send_email",
-        "create_calendar_event",
-        "publish_instagram_image",
-    ])
-
-    const chatNode = async (state) => {
-        const resentMessages = state.messages.slice(-4).map((message) => limitMessageContext(message))
-        const response = await llmWithTools.invoke([
-            new SystemMessage(systemPrompt),
-            ...resentMessages
-        ])
-
-        return {
-            messages: [response]
-        }
+    if (decision?.approved) {
+      return new Command({ goto: "tools" });
     }
 
-    const toolNode = new ToolNode(finalTools);
+    const reason = decision?.reason
+      ? `Reason: ${decision.reason}`
+      : "The user declined this action.";
 
-    const actionApprovalNode = () => { };
+    const cancellationMessages = (lastMessage?.tool_calls || []).map(
+      (call) =>
+        new ToolMessage({
+          tool_call_id: call.id,
+          name: call.name,
+          content: JSON.stringify({
+            success: false,
+            cancelled: true,
+            message: `Action '${call.name}' was cancelled by the user. ${reason}`,
+          }),
+        })
+    );
 
+    return new Command({
+      goto: "chatNode",
+      update: { messages: cancellationMessages },
+    });
+  };
 
-    const routeAfterChat = (state) => {
-        const messages = state.messages || [];
+  const routeAfterChat = (state) => {
+    const messages = state.messages || [];
+    const lastMessage = messages[messages.length - 1];
+    const toolCalls = lastMessage?.tool_calls || [];
 
-        const lastMessage = messages[messages.length - 1];
+    if (toolCalls.length === 0 || !toolNode) {
+      return END;
+    }
 
-        const toolCalls = lastMessage?.tool_calls || [];
+    const requiresApproval = toolCalls.some((call) =>
+      APPROVAL_TOOL_NAMES.has(call.name)
+    );
 
-        console.log("Tool calls generated:", toolCalls);
+    return requiresApproval ? "actionApprovalNode" : "tools";
+  };
 
-        // No tool call: finish execution
-        if (toolCalls.length === 0) {
-            return END;
-        }
+  const workflow = new StateGraph(MessagesAnnotation)
+    .addNode("chatNode", chatNode)
+    .addEdge(START, "chatNode");
 
-        // Check whether approval is required
-        const requiresApproval = toolCalls.some(
-            (call) => approvalTools.has(call.name)
-        );
+  if (toolNode) {
+    workflow
+      .addNode("tools", toolNode)
+      .addNode("actionApprovalNode", actionApprovalNode, {
+        ends: ["tools", "chatNode"],
+      })
+      .addConditionalEdges("chatNode", routeAfterChat, [
+        "tools",
+        "actionApprovalNode",
+        END,
+      ])
+      .addEdge("tools", "chatNode");
+  } else {
+    workflow.addEdge("chatNode", END);
+  }
 
-        return requiresApproval
-            ? "actionApprovalNode"
-            : "tools";
-
-
-        //    const messages=state.messages || []
-        //    console.log("State messages",messages)
-
-        //    const lastMessage=messages[messages.length-1]
-
-        //    if(lastMessage.tool_calls.length==0){
-        //         return "__end__"
-        //    }
-
-        //    const requiresApproval=lastMessage?.tool_calls?.some((call)=>approvalTools.has(call.name))
-        //    return requiresApproval ? "actionApprovalNode" : "tools"
-    };
-
-
-    const routeAfterApproval = () => { };
-
-    const workflow = new StateGraph(MessagesAnnotation)
-        .addNode("chatNode", chatNode)
-        .addNode("tools", toolNode)
-        .addNode("actionApprovalNode", actionApprovalNode)
-        .addEdge("__start__", "chatNode")
-        .addConditionalEdges("chatNode", routeAfterChat)
-        .addEdge("tools", "chatNode")
-        .addConditionalEdges("actionApprovalNode", routeAfterApproval)
-    // .addEdge("chatNode", "__end__");
-
-    const chatAgentGraph = workflow.compile(checkpointer);
-
-    return chatAgentGraph;
-}
-
+  return workflow.compile({ checkpointer });
+};

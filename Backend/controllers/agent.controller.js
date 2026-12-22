@@ -1,65 +1,165 @@
-import Agent from "../models/agent.model.js"
+import mongoose from "mongoose";
+import Agent from "../models/agent.model.js";
+import { TOOL_IDS } from "../config/constants.js";
 
-export const createAgent = async(req,res)=>{
-    try {
-        const {name,knowledgeBase,instructions,tools}=req.body
-        if(!name || !knowledgeBase || !instructions || !tools){
-            return res.status(400).json({message:"send all details"})
-        }
+const ALLOWED_TOOL_IDS = new Set(Object.values(TOOL_IDS));
 
-        const existingAgentName=await Agent.findOne({name})
-        if(existingAgentName){
-            return res.status(400).json({message:"agent's name should be unique"})
-        }
+const sanitizeTools = (tools) => {
+  if (!Array.isArray(tools)) return [];
+  return [...new Set(tools.map((t) => String(t).trim()).filter((t) => ALLOWED_TOOL_IDS.has(t)))];
+};
 
-        const userId=req.user._id
+export const createAgent = async (req, res) => {
+  try {
+    const { name, knowledgeBase = "", instructions, tools = [] } = req.body;
+    const trimmedName = typeof name === "string" ? name.trim() : "";
+    const trimmedInstructions =
+      typeof instructions === "string" ? instructions.trim() : "";
 
-        const agent=await Agent.create({
-            name,knowledgeBase,instructions,tools,userId
-        })
-
-        return res.status(201).json(agent)
-    } catch (error) {
-        return res.status(500).json({message:`create agent error ${error}`})
+    if (!trimmedName || !trimmedInstructions) {
+      return res.status(400).json({
+        message: "Agent name and instructions are required",
+      });
     }
-}
 
-export const getAllAgents = async(req,res)=>{
-    try {
-       const userId=req.user._id
-
-        const agents=await Agent.find({
-            userId
-        })
-
-        return res.status(200).json(agents)
-    } catch (error) {
-        return res.status(500).json({message:`get all agent error ${error}`})
+    const userId = req.user._id;
+    const existingAgent = await Agent.findOne({ userId, name: trimmedName });
+    if (existingAgent) {
+      return res.status(409).json({
+        message: "You already have an agent with this name",
+      });
     }
-}
 
+    const agent = await Agent.create({
+      name: trimmedName,
+      knowledgeBase: typeof knowledgeBase === "string" ? knowledgeBase.trim() : "",
+      instructions: trimmedInstructions,
+      tools: sanitizeTools(tools),
+      userId,
+    });
 
-export const getAgentById = async(req,res)=>{
-    try {
-       const userId=req.user._id
-       const agentId=req.params.id
-        const agent=await Agent.findById(agentId)
-
-        return res.status(200).json(agent)
-    } catch (error) {
-        return res.status(500).json({message:`get  agent by id error ${error}`})
+    return res.status(201).json(agent);
+  } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        message: "You already have an agent with this name",
+      });
     }
-}
+    return res.status(500).json({
+      message: `Create agent error: ${error.message}`,
+    });
+  }
+};
 
+export const getAllAgents = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const agents = await Agent.find({ userId }).sort({ createdAt: -1 });
+    return res.status(200).json(agents);
+  } catch (error) {
+    return res.status(500).json({
+      message: `Get all agents error: ${error.message}`,
+    });
+  }
+};
 
-export const deleteAgent = async(req,res)=>{
-    try {
-       
-       const agentId=req.params.id
-        const agent=await Agent.findByIdAndDelete(agentId)
+export const getAgentById = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const agentId = req.params.id;
 
-        return res.status(200).json(agent)
-    } catch (error) {
-        return res.status(500).json({message:`delete agent error ${error}`})
+    if (!mongoose.isValidObjectId(agentId)) {
+      return res.status(400).json({ message: "Invalid agent ID" });
     }
-}
+
+    const agent = await Agent.findOne({ _id: agentId, userId });
+    if (!agent) {
+      return res.status(404).json({ message: "Agent not found" });
+    }
+
+    return res.status(200).json(agent);
+  } catch (error) {
+    return res.status(500).json({
+      message: `Get agent error: ${error.message}`,
+    });
+  }
+};
+
+export const updateAgent = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const agentId = req.params.id;
+
+    if (!mongoose.isValidObjectId(agentId)) {
+      return res.status(400).json({ message: "Invalid agent ID" });
+    }
+
+    const updates = {};
+    if (typeof req.body.name === "string" && req.body.name.trim()) {
+      updates.name = req.body.name.trim();
+    }
+    if (typeof req.body.instructions === "string" && req.body.instructions.trim()) {
+      updates.instructions = req.body.instructions.trim();
+    }
+    if (typeof req.body.knowledgeBase === "string") {
+      updates.knowledgeBase = req.body.knowledgeBase.trim();
+    }
+    if (Array.isArray(req.body.tools)) {
+      updates.tools = sanitizeTools(req.body.tools);
+    }
+    if (typeof req.body.isActive === "boolean") {
+      updates.isActive = req.body.isActive;
+    }
+
+    if (updates.name) {
+      const duplicate = await Agent.findOne({
+        userId,
+        name: updates.name,
+        _id: { $ne: agentId },
+      });
+      if (duplicate) {
+        return res.status(409).json({
+          message: "You already have another agent with this name",
+        });
+      }
+    }
+
+    const agent = await Agent.findOneAndUpdate(
+      { _id: agentId, userId },
+      { $set: updates },
+      { new: true, runValidators: true }
+    );
+
+    if (!agent) {
+      return res.status(404).json({ message: "Agent not found" });
+    }
+
+    return res.status(200).json(agent);
+  } catch (error) {
+    return res.status(500).json({
+      message: `Update agent error: ${error.message}`,
+    });
+  }
+};
+
+export const deleteAgent = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const agentId = req.params.id;
+
+    if (!mongoose.isValidObjectId(agentId)) {
+      return res.status(400).json({ message: "Invalid agent ID" });
+    }
+
+    const agent = await Agent.findOneAndDelete({ _id: agentId, userId });
+    if (!agent) {
+      return res.status(404).json({ message: "Agent not found" });
+    }
+
+    return res.status(200).json({ success: true, agent });
+  } catch (error) {
+    return res.status(500).json({
+      message: `Delete agent error: ${error.message}`,
+    });
+  }
+};
