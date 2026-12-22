@@ -1,7 +1,6 @@
 ## Screenshots
 
 ### Dashboard
-![Dashboard](screenshots/dashboard.png)
 ![alt text](image-1.png)
 
 ### AI Agent Builder
