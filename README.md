@@ -4,7 +4,6 @@
 
 Built with React, Node.js, LangGraph, and Model Context Protocol (MCP), the platform includes Human-in-the-Loop approval to ensure sensitive actions are executed only with user permission.
 
-
 ## Features
 
 - **Custom AI Agents:** Create, edit, and manage agents with custom instructions, knowledge bases, and tool permissions.
@@ -51,21 +50,21 @@ Built with React, Node.js, LangGraph, and Model Context Protocol (MCP), the plat
 
 ### 1. Clone the Repository
 
-
+```bash
 git clone https://github.com/anmol78778/My_agent.git
 cd My_agent
-
+```
 
 ### 2. Backend Setup
 
-
+```bash
 cd Backend
 npm install
+```
 
+Create a `.env` file inside the `Backend` folder:
 
-Create a .env file inside the Backend folder:
-
-
+```env
 PORT=8000
 NODE_ENV=development
 FRONTEND_URL=http://localhost:5173
@@ -95,38 +94,39 @@ Configure Firebase Admin credentials using your service account configuration.
 
 Generate the encryption key using:
 
-
-node -e console.log(require('crypto').randomBytes(32).toString('hex'))
-
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
 
 Start the backend:
 
-
+```bash
 npm run dev
-
+```
 
 ### 3. Frontend Setup
 
 Open another terminal:
 
-
+```bash
 cd frontend
 npm install
+```
 
-Create a .env file inside the frontend folder:
+Create a `.env` file inside the `frontend` folder:
 
-
+```env
 VITE_SERVER_URL=http://localhost:8000
 VITE_FIREBASE_API_KEY=your_firebase_api_key
-
+```
 
 Start the frontend:
 
-
+```bash
 npm run dev
+```
 
-
-Open http://localhost:5173 in your browser.
+Open `http://localhost:5173` in your browser.
 
 ## Security
 
