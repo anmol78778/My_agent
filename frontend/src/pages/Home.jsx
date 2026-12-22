@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowUpIcon,
   Bot,
   Check,
@@ -249,7 +250,12 @@ function Home() {
       const updated = existing
         ? {
             ...existing,
-            lastMessagePreview: entry.lastMessagePreview || existing.lastMessagePreview,
+            agentName:
+              entry.agentName !== undefined
+                ? entry.agentName
+                : existing.agentName,
+            lastMessagePreview:
+              entry.lastMessagePreview || existing.lastMessagePreview,
             lastMessageAt: entry.lastMessageAt || new Date().toISOString(),
             messageCount: (existing.messageCount || 0) + (entry.deltaCount || 2),
           }
@@ -660,6 +666,20 @@ function Home() {
                   }
                 >
                   <Settings2 size={16} /> Integrations
+                </DropdownMenuItem>
+
+                <DropdownMenuSeparator className={menuSeparator} />
+
+                <DropdownMenuItem
+                  className={menuItem}
+                  render={
+                    <Link
+                      to="/activity"
+                      className="flex items-center gap-2.5 py-2.5"
+                    />
+                  }
+                >
+                  <Activity size={16} /> Activity & Logs
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

@@ -69,43 +69,88 @@ const buildGraphResponse = (result) => {
   };
 };
 
-// Atomic single-round-trip upsert of Conversation + parallel insert of turn Messages
+// Extract real completion/failure status from resumed LangGraph ToolMessages
+const extractToolExecutionOutcome = (result) => {
+  const messages = result?.messages || [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg?._getType?.() === "tool") {
+      try {
+        const parsed =
+          typeof msg.content === "string"
+            ? JSON.parse(msg.content)
+            : msg.content;
+        if (parsed && typeof parsed === "object") {
+          if (parsed.success === false || parsed.error) {
+            return {
+              status: "failed",
+              reason: String(parsed.error || parsed.message || "Tool execution failed").slice(0, 500),
+            };
+          }
+          if (parsed.success === true) {
+            return { status: "completed", reason: null };
+          }
+        }
+      } catch {
+        // Non-JSON tool content, treat as completed if not error text
+      }
+      return { status: "completed", reason: null };
+    }
+  }
+  return { status: "approved", reason: null };
+};
+
+// Atomic single-round-trip upsert of Conversation + ordered insert of turn Messages
 const persistChatTurn = async ({
   conversationId,
   userId,
   sessionId,
   threadId,
   agent = null,
+  userMessageId,
+  userCreatedAt,
   userContent,
   imageUrl = null,
   assistantMessageId,
+  assistantCreatedAt,
   assistantContent,
   pendingActions = null,
   approvalStatus = null,
   latencyMs = null,
 }) => {
-  const now = new Date();
+  const now = assistantCreatedAt || new Date();
+  const userTime = userCreatedAt || new Date(now.getTime() - 1);
   const title = makeTitle(userContent);
   const preview = makePreview(assistantContent || userContent);
 
+  // Filter by unique index { userId, sessionId } to prevent E11000 races
+  const setFields = {
+    lastMessagePreview: preview,
+    lastMessageAt: now,
+    ...(agent
+      ? {
+          agentId: agent._id,
+          agentName: agent.name,
+          threadId,
+        }
+      : {}),
+  };
+
+  const setOnInsertFields = {
+    _id: conversationId,
+    userId,
+    sessionId,
+    title,
+    isArchived: false,
+    ...(agent ? {} : { agentId: null, agentName: "", threadId }),
+  };
+
   const ops = [
     Conversation.updateOne(
-      { _id: conversationId, userId },
+      { userId, sessionId },
       {
-        $setOnInsert: {
-          _id: conversationId,
-          userId,
-          sessionId,
-          threadId,
-          agentId: agent?._id || null,
-          agentName: agent?.name || "",
-          title,
-          isArchived: false,
-        },
-        $set: {
-          lastMessagePreview: preview,
-          lastMessageAt: now,
-        },
+        $setOnInsert: setOnInsertFields,
+        $set: setFields,
         $inc: { messageCount: 2 },
       },
       { upsert: true }
@@ -113,12 +158,15 @@ const persistChatTurn = async ({
     Message.insertMany(
       [
         {
+          _id: userMessageId,
           conversationId,
           userId,
           role: "user",
           content: userContent,
           imageUrl: imageUrl || null,
           agentName: agent?.name || null,
+          createdAt: userTime,
+          updatedAt: userTime,
         },
         {
           _id: assistantMessageId,
@@ -130,6 +178,8 @@ const persistChatTurn = async ({
           pendingActions: pendingActions?.length ? pendingActions : undefined,
           approvalStatus,
           latencyMs,
+          createdAt: now,
+          updatedAt: now,
         },
       ],
       { ordered: true }
@@ -176,13 +226,19 @@ export const chat = async (req, res) => {
       req.body.conversationId && mongoose.isValidObjectId(req.body.conversationId)
         ? new mongoose.Types.ObjectId(req.body.conversationId)
         : new mongoose.Types.ObjectId();
-    const assistantMessageId = new mongoose.Types.ObjectId();
+    // Generate userMessageId BEFORE LLM call so _id and createdAt are strictly chronological
+    const userMessageId = new mongoose.Types.ObjectId();
+    const userCreatedAt = new Date();
 
     const data = await getChatGraph().invoke(
       { messages: [new HumanMessage(trimmed)] },
       { configurable: { thread_id: threadId } }
     );
 
+    const assistantMessageId = new mongoose.Types.ObjectId();
+    const assistantCreatedAt = new Date(
+      Math.max(Date.now(), userCreatedAt.getTime() + 1)
+    );
     const lastMessage = extractLastAiContent(data) || "Done.";
     const latencyMs = Date.now() - startedAt;
 
@@ -201,8 +257,11 @@ export const chat = async (req, res) => {
       userId: req.user._id,
       sessionId,
       threadId,
+      userMessageId,
+      userCreatedAt,
       userContent: trimmed,
       assistantMessageId,
+      assistantCreatedAt,
       assistantContent: lastMessage,
       latencyMs,
     }).catch((err) => {
@@ -249,7 +308,9 @@ export const agentChat = async (req, res) => {
       req.body.conversationId && mongoose.isValidObjectId(req.body.conversationId)
         ? new mongoose.Types.ObjectId(req.body.conversationId)
         : new mongoose.Types.ObjectId();
-    const assistantMessageId = new mongoose.Types.ObjectId();
+    // Generate userMessageId BEFORE LLM call so _id and createdAt are strictly chronological
+    const userMessageId = new mongoose.Types.ObjectId();
+    const userCreatedAt = new Date();
 
     const graph = await createAgentGraph(existingAgent, req.user._id);
     const config = {
@@ -266,6 +327,10 @@ export const agentChat = async (req, res) => {
       config
     );
 
+    const assistantMessageId = new mongoose.Types.ObjectId();
+    const assistantCreatedAt = new Date(
+      Math.max(Date.now(), userCreatedAt.getTime() + 1)
+    );
     const payload = buildGraphResponse(result);
     const latencyMs = Date.now() - startedAt;
 
@@ -275,9 +340,12 @@ export const agentChat = async (req, res) => {
       sessionId,
       threadId,
       agent: existingAgent,
+      userMessageId,
+      userCreatedAt,
       userContent: trimmed,
       imageUrl: cleanImageUrl,
       assistantMessageId,
+      assistantCreatedAt,
       assistantContent: payload.aiResponse,
       pendingActions: payload.requiresApproval ? payload.pendingActions : null,
       approvalStatus: payload.requiresApproval ? "pending" : null,
@@ -405,7 +473,24 @@ export const approveAgentAction = async (req, res) => {
     });
 
     if (validConvId) {
+      const outcome = approved
+        ? extractToolExecutionOutcome(result)
+        : { status: "rejected", reason: reason ? String(reason).trim() : null };
+
       const followUpOps = [
+        ActionLog.updateMany(
+          {
+            conversationId: validConvId,
+            userId: req.user._id,
+            status: { $in: ["pending_approval", "approved"] },
+          },
+          {
+            $set: {
+              status: outcome.status,
+              ...(outcome.reason ? { reason: outcome.reason } : {}),
+            },
+          }
+        ),
         Message.create({
           _id: assistantMsgId,
           conversationId: validConvId,
@@ -425,6 +510,8 @@ export const approveAgentAction = async (req, res) => {
             $set: {
               lastMessagePreview: makePreview(payload.aiResponse),
               lastMessageAt: new Date(),
+              agentId: existingAgent._id,
+              agentName: existingAgent.name,
             },
             $inc: { messageCount: 1 },
           }
@@ -537,7 +624,7 @@ export const getConversationMessages = async (req, res) => {
         .select(
           "_id role content imageUrl agentName pendingActions approvalStatus isError latencyMs createdAt"
         )
-        .sort({ createdAt: 1 })
+        .sort({ createdAt: 1, _id: 1 })
         .limit(200)
         .read("secondaryPreferred")
         .lean(),

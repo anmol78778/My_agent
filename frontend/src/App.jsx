@@ -8,6 +8,7 @@ import Home from "./pages/Home";
 import Agents from "./pages/Agents";
 import Integration from "./pages/Integration";
 import CreateAgent from "./pages/CreateAgent";
+import Activity from "./pages/Activity";
 import { me } from "./features/auth";
 import { getAllAgents } from "./features/agent";
 import { setUserData } from "./redux/userSlice";
@@ -90,6 +91,10 @@ function App() {
         <Route
           path="/integrations"
           element={userData ? <Integration /> : <Navigate to="/login" replace />}
+        />
+        <Route
+          path="/activity"
+          element={userData ? <Activity /> : <Navigate to="/login" replace />}
         />
         <Route
           path="/integration"

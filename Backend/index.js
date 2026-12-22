@@ -12,6 +12,7 @@ import authRouter from "./routes/auth.routes.js";
 import agentRouter from "./routes/agent.routes.js";
 import chatRouter from "./routes/chat.routes.js";
 import integrationRouter from "./routes/integration.routes.js";
+import activityRouter from "./routes/activity.routes.js";
 import {
   createRateLimiter,
   requestLogger,
@@ -80,6 +81,7 @@ app.use("/api/auth", authLimiter, authRouter);
 app.use("/api/agent", agentRouter);
 app.use("/api/chat", chatLimiter, chatRouter);
 app.use("/api/integrations", integrationRouter);
+app.use("/api/activity", activityRouter);
 
 // Consistent JSON 404 handler for unknown API routes
 app.use((req, res) => {
