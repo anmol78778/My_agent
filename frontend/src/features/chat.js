@@ -23,12 +23,45 @@ export const approveAgentAction = async ({
   approved,
   reason,
   sessionId,
+  messageId,
 }) => {
   const { data } = await api.post("/api/chat/agent/approve", {
     agent,
     approved,
     ...(reason ? { reason } : {}),
     ...(sessionId ? { sessionId } : {}),
+    ...(messageId ? { messageId } : {}),
   });
+  return data;
+};
+
+export const getConversations = async ({
+  page = 1,
+  limit = 30,
+  search = "",
+} = {}) => {
+  const params = new URLSearchParams({
+    page: String(page),
+    limit: String(limit),
+    ...(search.trim() ? { search: search.trim() } : {}),
+  });
+  const { data } = await api.get(`/api/chat/conversations?${params.toString()}`);
+  return data;
+};
+
+export const getConversationMessages = async (conversationId) => {
+  const { data } = await api.get(`/api/chat/conversations/${conversationId}`);
+  return data;
+};
+
+export const renameConversation = async (conversationId, title) => {
+  const { data } = await api.patch(`/api/chat/conversations/${conversationId}`, {
+    title,
+  });
+  return data;
+};
+
+export const deleteConversation = async (conversationId) => {
+  const { data } = await api.delete(`/api/chat/conversations/${conversationId}`);
   return data;
 };

@@ -8,8 +8,7 @@ import {
   StateGraph,
 } from "@langchain/langgraph";
 import { ToolNode } from "@langchain/langgraph/prebuilt";
-import { MongoClient } from "mongodb";
-import { MongoDBSaver } from "@langchain/langgraph-checkpoint-mongodb";
+import { sharedCheckpointer } from "../config/mongoClient.js";
 import {
   AIMessage,
   HumanMessage,
@@ -42,12 +41,7 @@ const llm = new ChatGroq({
   maxRetries: 2,
 });
 
-const client = new MongoClient(process.env.MONGODB_URI, {
-  family: 4,
-  serverSelectionTimeoutMS: 20000,
-  connectTimeoutMS: 20000,
-});
-export const checkpointer = new MongoDBSaver({ client, dbName: "langgraph" });
+export const checkpointer = sharedCheckpointer;
 
 const findTool = (tools, names) =>
   tools.find((tool) => names.includes(tool.name));

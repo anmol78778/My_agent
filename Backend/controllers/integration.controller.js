@@ -461,7 +461,9 @@ export const getIntegrations = async (req, res) => {
     const integrations = await Integration.find({
       userId,
       status: "connected",
-    }).select("-tokens.accessToken -tokens.refreshToken");
+    })
+      .select("-tokens.accessToken -tokens.refreshToken")
+      .lean();
 
     const googleConnection = integrations.find(
       (item) => item.provider === "google"

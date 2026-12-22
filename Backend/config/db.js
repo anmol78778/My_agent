@@ -14,6 +14,9 @@ const connectDb = async ({ quiet = false, retries = 5 } = {}) => {
         family: 4,
         serverSelectionTimeoutMS: 20000,
         connectTimeoutMS: 20000,
+        maxPoolSize: 20,
+        minPoolSize: 1,
+        maxIdleTimeMS: 30000,
       });
 
       if (!quiet) {

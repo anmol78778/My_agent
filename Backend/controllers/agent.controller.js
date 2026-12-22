@@ -54,7 +54,9 @@ export const createAgent = async (req, res) => {
 export const getAllAgents = async (req, res) => {
   try {
     const userId = req.user._id;
-    const agents = await Agent.find({ userId }).sort({ createdAt: -1 });
+    const agents = await Agent.find({ userId })
+      .sort({ createdAt: -1 })
+      .lean();
     return res.status(200).json(agents);
   } catch (error) {
     return res.status(500).json({
@@ -72,7 +74,7 @@ export const getAgentById = async (req, res) => {
       return res.status(400).json({ message: "Invalid agent ID" });
     }
 
-    const agent = await Agent.findOne({ _id: agentId, userId });
+    const agent = await Agent.findOne({ _id: agentId, userId }).lean();
     if (!agent) {
       return res.status(404).json({ message: "Agent not found" });
     }

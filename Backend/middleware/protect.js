@@ -9,7 +9,9 @@ const protect = async (req, res, next) => {
     }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.userId);
+    const user = await User.findById(decoded.userId)
+      .select("_id name email profilePicture firebaseUid createdAt")
+      .lean();
 
     if (!user) {
       return res.status(404).json({ message: "User not found" });

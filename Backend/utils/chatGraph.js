@@ -5,11 +5,10 @@ import {
   START,
   StateGraph,
 } from "@langchain/langgraph";
-import { MongoClient } from "mongodb";
-import { MongoDBSaver } from "@langchain/langgraph-checkpoint-mongodb";
 import { SystemMessage } from "@langchain/core/messages";
 import dotenv from "dotenv";
 import { fileURLToPath } from "node:url";
+import { sharedCheckpointer } from "../config/mongoClient.js";
 
 dotenv.config({
   path: fileURLToPath(new URL("../.env", import.meta.url)),
@@ -22,12 +21,7 @@ const llm = new ChatGroq({
   maxRetries: 2,
 });
 
-const client = new MongoClient(process.env.MONGODB_URI, {
-  family: 4,
-  serverSelectionTimeoutMS: 20000,
-  connectTimeoutMS: 20000,
-});
-const checkpointer = new MongoDBSaver({ client, dbName: "langgraph" });
+const checkpointer = sharedCheckpointer;
 
 const chatNode = async (state) => {
   const recentMessages = state.messages.slice(-10);

@@ -3,6 +3,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  History,
   ImagePlus,
   LogOut,
   Plus,
@@ -14,7 +15,7 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useDispatch, useSelector } from "react-redux";
 
@@ -31,9 +32,18 @@ import {
 import { logout } from "@/features/auth";
 import { setUserData } from "@/redux/userSlice";
 import { setSelectedAgent } from "@/redux/agentSlice";
-import { agentChat, approveAgentAction, chat } from "@/features/chat";
+import {
+  agentChat,
+  approveAgentAction,
+  chat,
+  deleteConversation,
+  getConversationMessages,
+  getConversations,
+  renameConversation,
+} from "@/features/chat";
 import { ACTION_TOOL_META } from "@/lib/tools";
 import { ChatMarkdown } from "@/components/ChatMarkdown";
+import { ChatHistorySidebar } from "@/components/ChatHistorySidebar";
 
 const hideScrollbar =
   "[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
@@ -53,6 +63,9 @@ const iconBtn =
 
 const whiteBtn =
   "rounded-xl border-0 bg-white text-zinc-900 hover:bg-zinc-200 hover:text-zinc-900";
+
+const createSessionId = () =>
+  `s_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
 function ApprovalActionDetails({ action }) {
   const args = action?.args || {};
@@ -170,16 +183,17 @@ function Home() {
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [showImageInput, setShowImageInput] = useState(false);
   const [imageUrl, setImageUrl] = useState("");
-  const [sessionId, setSessionId] = useState(() => `s_${Date.now()}`);
-  const endRef = useRef(null);
+  const [sessionId, setSessionId] = useState(createSessionId);
+  const [activeConversationId, setActiveConversationId] = useState(null);
 
-  const handleNewChat = () => {
-    setMessages([]);
-    setMessage("");
-    setImageUrl("");
-    setShowImageInput(false);
-    setSessionId(`s_${Date.now()}`);
-  };
+  // History sidebar state
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [conversations, setConversations] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historySearch, setHistorySearch] = useState("");
+  const [loadingThread, setLoadingThread] = useState(false);
+
+  const endRef = useRef(null);
 
   const { userData } = useSelector((state) => state.user);
   const { agents, selectedAgent } = useSelector((state) => state.agent);
@@ -187,9 +201,110 @@ function Home() {
 
   const safeAgents = Array.isArray(agents) ? agents : [];
 
+  const fetchConversations = useCallback(async (searchQuery = "") => {
+    setHistoryLoading(true);
+    try {
+      const data = await getConversations({ limit: 40, search: searchQuery });
+      setConversations(Array.isArray(data?.conversations) ? data.conversations : []);
+    } catch (error) {
+      console.error("Failed to fetch chat history:", error);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  // Load history whenever search changes while sidebar is open (debounced)
+  useEffect(() => {
+    if (!historyOpen) return;
+    const timer = setTimeout(() => {
+      fetchConversations(historySearch);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [historyOpen, historySearch, fetchConversations]);
+
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
+
+  const handleNewChat = () => {
+    setMessages([]);
+    setMessage("");
+    setImageUrl("");
+    setShowImageInput(false);
+    setActiveConversationId(null);
+    setSessionId(createSessionId());
+  };
+
+  const handleSelectConversation = async (conv) => {
+    if (!conv?._id || loadingThread) return;
+    setLoadingThread(true);
+    try {
+      const data = await getConversationMessages(conv._id);
+      const loaded = (data?.messages || []).map((m) => ({
+        id: m._id,
+        role: m.role,
+        content: m.content,
+        imageUrl: m.imageUrl || undefined,
+        agentName: m.agentName || conv.agentName || null,
+        pendingActions:
+          Array.isArray(m.pendingActions) && m.pendingActions.length > 0
+            ? m.pendingActions
+            : null,
+        approvalResolved:
+          m.approvalStatus === "approved" || m.approvalStatus === "rejected",
+        approvalDecision:
+          m.approvalStatus === "approved" || m.approvalStatus === "rejected"
+            ? m.approvalStatus
+            : null,
+        isError: Boolean(m.isError),
+      }));
+
+      setMessages(loaded);
+      setActiveConversationId(data?.conversation?._id || conv._id);
+      setSessionId(data?.conversation?.sessionId || conv.sessionId);
+
+      // Sync selected agent if it still exists
+      const targetAgent = data?.conversation?.agentName || "";
+      if (targetAgent && safeAgents.some((a) => a.name === targetAgent)) {
+        dispatch(setSelectedAgent(targetAgent));
+      } else if (!targetAgent) {
+        dispatch(setSelectedAgent(""));
+      }
+
+      if (window.innerWidth < 768) {
+        setHistoryOpen(false);
+      }
+    } catch (error) {
+      console.error("Failed to open conversation:", error);
+    } finally {
+      setLoadingThread(false);
+    }
+  };
+
+  const handleRenameConversation = async (id, title) => {
+    try {
+      const data = await renameConversation(id, title);
+      if (data?.conversation) {
+        setConversations((prev) =>
+          prev.map((c) => (c._id === id ? { ...c, title: data.conversation.title } : c))
+        );
+      }
+    } catch (error) {
+      console.error("Failed to rename conversation:", error);
+    }
+  };
+
+  const handleDeleteConversation = async (id) => {
+    try {
+      await deleteConversation(id);
+      setConversations((prev) => prev.filter((c) => c._id !== id));
+      if (activeConversationId === id) {
+        handleNewChat();
+      }
+    } catch (error) {
+      console.error("Failed to delete conversation:", error);
+    }
+  };
 
   const handleLogOut = async () => {
     setLogoutLoading(true);
@@ -229,9 +344,17 @@ function Home() {
           )
         : await chat(trimmed, sessionId);
 
+      if (res?.conversationId) {
+        setActiveConversationId(res.conversationId);
+      }
+      if (res?.sessionId) {
+        setSessionId(res.sessionId);
+      }
+
       setMessages((prev) => [
         ...prev,
         {
+          id: res?.messageId || undefined,
           role: "assistant",
           content: res?.aiResponse || "Done.",
           pendingActions: res?.requiresApproval ? res.pendingActions : null,
@@ -239,6 +362,11 @@ function Home() {
           approvalResolved: false,
         },
       ]);
+
+      // Keep history list fresh if open
+      if (historyOpen) {
+        fetchConversations(historySearch);
+      }
     } catch (error) {
       setMessages((prev) => [
         ...prev,
@@ -268,7 +396,7 @@ function Home() {
     }
   };
 
-  const handleApprovalDecision = async (msgIndex, agentName, approved) => {
+  const handleApprovalDecision = async (msgIndex, agentName, messageId, approved) => {
     if (approvalBusy) return;
     setApprovalBusy(true);
 
@@ -289,18 +417,26 @@ function Home() {
         agent: agentName || selectedAgent,
         approved,
         sessionId,
+        messageId,
       });
 
       setMessages((prev) => [
         ...prev,
         {
+          id: res?.messageId || undefined,
           role: "assistant",
-          content: res?.aiResponse || (approved ? "Action completed." : "Action cancelled."),
+          content:
+            res?.aiResponse ||
+            (approved ? "Action completed." : "Action cancelled."),
           pendingActions: res?.requiresApproval ? res.pendingActions : null,
           agentName: agentName || selectedAgent,
           approvalResolved: false,
         },
       ]);
+
+      if (historyOpen) {
+        fetchConversations(historySearch);
+      }
     } catch (error) {
       setMessages((prev) => [
         ...prev,
@@ -319,21 +455,49 @@ function Home() {
   };
 
   return (
-    <div className="relative flex h-dvh flex-col overflow-hidden bg-[radial-gradient(ellipse_80%_60%_at_50%_0%,#2b2f3a_0%,#191b21_55%,#121317_100%)] text-white">
+    <div className="relative flex h-dvh overflow-hidden bg-[radial-gradient(ellipse_80%_60%_at_50%_0%,#2b2f3a_0%,#191b21_55%,#121317_100%)] text-white">
       <div
         aria-hidden
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_40%,rgba(0,0,0,0.35)_100%)]"
       />
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col">
+
+      <ChatHistorySidebar
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        conversations={conversations}
+        activeConversationId={activeConversationId}
+        loading={historyLoading}
+        search={historySearch}
+        onSearchChange={setHistorySearch}
+        onSelectConversation={handleSelectConversation}
+        onNewChat={handleNewChat}
+        onRenameConversation={handleRenameConversation}
+        onDeleteConversation={handleDeleteConversation}
+      />
+
+      <div className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="z-30 flex h-16 shrink-0 items-center justify-between px-4 sm:px-6">
-          <Link to="/" className="flex items-center gap-2.5">
-            <span className="grid size-8 place-items-center rounded-lg bg-white text-zinc-900">
-              <Workflow size={17} />
-            </span>
-            <span className="text-sm font-medium tracking-tight">
-              Automate AI
-            </span>
-          </Link>
+          <div className="flex items-center gap-2.5">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setHistoryOpen((prev) => !prev)}
+              aria-label="Toggle chat history"
+              title="Chat history"
+              className={iconBtn}
+            >
+              <History size={16} />
+            </Button>
+
+            <Link to="/" className="flex items-center gap-2.5">
+              <span className="grid size-8 place-items-center rounded-lg bg-white text-zinc-900">
+                <Workflow size={17} />
+              </span>
+              <span className="text-sm font-medium tracking-tight">
+                Automate AI
+              </span>
+            </Link>
+          </div>
 
           <div className="flex items-center gap-2.5">
             {messages.length > 0 && (
@@ -348,6 +512,7 @@ function Home() {
                 <SquarePen size={16} />
               </Button>
             )}
+
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={<Button variant="outline" className={iconBtn} />}
@@ -458,7 +623,12 @@ function Home() {
           <section className="flex min-h-0 flex-1 flex-col">
             <div className={`min-h-0 flex-1 overflow-y-auto ${hideScrollbar}`}>
               <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-5 px-4 py-8 sm:px-6">
-                {messages.length === 0 && (
+                {loadingThread ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-3 text-zinc-400">
+                    <RefreshCcw size={20} className="animate-spin" />
+                    <p className="text-xs">Loading conversation...</p>
+                  </div>
+                ) : messages.length === 0 ? (
                   <div className="flex flex-1 flex-col items-center justify-center pb-8 text-center">
                     <div className="mb-7 grid size-14 place-items-center rounded-2xl bg-white text-zinc-900">
                       <Workflow size={26} />
@@ -474,117 +644,118 @@ function Home() {
                       Calendar, or read and publish to Instagram.
                     </p>
                   </div>
-                )}
+                ) : null}
 
-                {messages.map((msg, index) => (
-                  <div
-                    key={index}
-                    className={`flex ${
-                      msg.role === "user" ? "justify-end" : "justify-start"
-                    }`}
-                  >
-                    {msg.role === "assistant" && (
-                      <div className="mr-3 mt-1 grid size-8 shrink-0 place-items-center rounded-lg bg-white text-zinc-900">
-                        <Workflow size={15} />
-                      </div>
-                    )}
-
+                {!loadingThread &&
+                  messages.map((msg, index) => (
                     <div
-                      className={`max-w-[90%] break-words px-4 py-3 text-sm leading-7 sm:max-w-[80%] ${
-                        msg.role === "user"
-                          ? `rounded-2xl rounded-br-md text-white ${darkPanel}`
-                          : msg.isError
-                            ? "rounded-2xl border border-red-400/20 bg-red-500/10 text-red-200"
-                            : "w-full text-zinc-200"
+                      key={msg.id || index}
+                      className={`flex ${
+                        msg.role === "user" ? "justify-end" : "justify-start"
                       }`}
                     >
-                      {msg.imageUrl && (
-                        <img
-                          src={msg.imageUrl}
-                          alt="Attached"
-                          className="mb-2 max-h-48 rounded-xl border border-white/10 object-cover"
-                        />
-                      )}
-                      {msg.role === "assistant" && !msg.isError ? (
-                        <ChatMarkdown content={msg.content} />
-                      ) : (
-                        <p className="whitespace-pre-wrap">{msg.content}</p>
+                      {msg.role === "assistant" && (
+                        <div className="mr-3 mt-1 grid size-8 shrink-0 place-items-center rounded-lg bg-white text-zinc-900">
+                          <Workflow size={15} />
+                        </div>
                       )}
 
-                      {Array.isArray(msg.pendingActions) &&
-                        msg.pendingActions.length > 0 && (
-                          <div
-                            className={`mt-4 space-y-3 rounded-2xl border border-amber-400/20 bg-amber-500/[0.06] p-4`}
-                          >
-                            <div className="flex items-center gap-2 text-xs font-medium text-amber-200">
-                              <ShieldAlert size={15} />
-                              <span>Approval Required</span>
-                            </div>
-
-                            <div className="space-y-2.5">
-                              {msg.pendingActions.map((action, idx) => (
-                                <ApprovalActionDetails
-                                  key={action.id || idx}
-                                  action={action}
-                                />
-                              ))}
-                            </div>
-
-                            {msg.approvalResolved ? (
-                              <p className="text-xs text-zinc-400">
-                                Status:{" "}
-                                <span
-                                  className={
-                                    msg.approvalDecision === "approved"
-                                      ? "text-emerald-300"
-                                      : "text-red-300"
-                                  }
-                                >
-                                  {msg.approvalDecision === "approved"
-                                    ? "Approved"
-                                    : "Cancelled"}
-                                </span>
-                              </p>
-                            ) : (
-                              <div className="flex items-center gap-2 pt-1">
-                                <Button
-                                  type="button"
-                                  disabled={approvalBusy}
-                                  onClick={() =>
-                                    handleApprovalDecision(
-                                      index,
-                                      msg.agentName,
-                                      true
-                                    )
-                                  }
-                                  className="h-9 flex-1 gap-1.5 rounded-xl bg-emerald-500 text-xs font-medium text-white hover:bg-emerald-400"
-                                >
-                                  <Check size={14} />
-                                  Approve & Execute
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  disabled={approvalBusy}
-                                  onClick={() =>
-                                    handleApprovalDecision(
-                                      index,
-                                      msg.agentName,
-                                      false
-                                    )
-                                  }
-                                  className="h-9 gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-4 text-xs text-zinc-300 hover:bg-red-500/15 hover:text-red-200"
-                                >
-                                  <X size={14} />
-                                  Reject
-                                </Button>
-                              </div>
-                            )}
-                          </div>
+                      <div
+                        className={`max-w-[90%] break-words px-4 py-3 text-sm leading-7 sm:max-w-[80%] ${
+                          msg.role === "user"
+                            ? `rounded-2xl rounded-br-md text-white ${darkPanel}`
+                            : msg.isError
+                              ? "rounded-2xl border border-red-400/20 bg-red-500/10 text-red-200"
+                              : "w-full text-zinc-200"
+                        }`}
+                      >
+                        {msg.imageUrl && (
+                          <img
+                            src={msg.imageUrl}
+                            alt="Attached"
+                            className="mb-2 max-h-48 rounded-xl border border-white/10 object-cover"
+                          />
                         )}
+                        {msg.role === "assistant" && !msg.isError ? (
+                          <ChatMarkdown content={msg.content} />
+                        ) : (
+                          <p className="whitespace-pre-wrap">{msg.content}</p>
+                        )}
+
+                        {Array.isArray(msg.pendingActions) &&
+                          msg.pendingActions.length > 0 && (
+                            <div className="mt-4 space-y-3 rounded-2xl border border-amber-400/20 bg-amber-500/[0.06] p-4">
+                              <div className="flex items-center gap-2 text-xs font-medium text-amber-200">
+                                <ShieldAlert size={15} />
+                                <span>Approval Required</span>
+                              </div>
+
+                              <div className="space-y-2.5">
+                                {msg.pendingActions.map((action, idx) => (
+                                  <ApprovalActionDetails
+                                    key={action.id || idx}
+                                    action={action}
+                                  />
+                                ))}
+                              </div>
+
+                              {msg.approvalResolved ? (
+                                <p className="text-xs text-zinc-400">
+                                  Status:{" "}
+                                  <span
+                                    className={
+                                      msg.approvalDecision === "approved"
+                                        ? "text-emerald-300"
+                                        : "text-red-300"
+                                    }
+                                  >
+                                    {msg.approvalDecision === "approved"
+                                      ? "Approved"
+                                      : "Cancelled"}
+                                  </span>
+                                </p>
+                              ) : (
+                                <div className="flex items-center gap-2 pt-1">
+                                  <Button
+                                    type="button"
+                                    disabled={approvalBusy}
+                                    onClick={() =>
+                                      handleApprovalDecision(
+                                        index,
+                                        msg.agentName,
+                                        msg.id,
+                                        true
+                                      )
+                                    }
+                                    className="h-9 flex-1 gap-1.5 rounded-xl bg-emerald-500 text-xs font-medium text-white hover:bg-emerald-400"
+                                  >
+                                    <Check size={14} />
+                                    Approve & Execute
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    disabled={approvalBusy}
+                                    onClick={() =>
+                                      handleApprovalDecision(
+                                        index,
+                                        msg.agentName,
+                                        msg.id,
+                                        false
+                                      )
+                                    }
+                                    className="h-9 gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-4 text-xs text-zinc-300 hover:bg-red-500/15 hover:text-red-200"
+                                  >
+                                    <X size={14} />
+                                    Reject
+                                  </Button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
 
                 {(sending || approvalBusy) && (
                   <div className="flex items-center gap-3 text-xs text-zinc-400">
@@ -649,7 +820,9 @@ function Home() {
                       title="Attach public HTTPS image URL"
                       onClick={() => setShowImageInput((prev) => !prev)}
                       className={`size-8 rounded-lg hover:bg-white/10 hover:text-white ${
-                        imageUrl ? "bg-pink-500/15 text-pink-300" : "text-zinc-300"
+                        imageUrl
+                          ? "bg-pink-500/15 text-pink-300"
+                          : "text-zinc-300"
                       }`}
                     >
                       <ImagePlus size={17} />
