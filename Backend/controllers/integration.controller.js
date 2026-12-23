@@ -25,7 +25,9 @@ const getFrontendUrl = () =>
   (process.env.FRONTEND_URL || "http://localhost:5173").replace(/\/+$/, "");
 
 const getGraphVersion = () =>
-  process.env.INSTAGRAM_GRAPH_VERSION || DEFAULT_INSTAGRAM_GRAPH_VERSION;
+  (process.env.INSTAGRAM_GRAPH_VERSION || DEFAULT_INSTAGRAM_GRAPH_VERSION)
+    .trim()
+    .toLowerCase();
 
 const redirectIntegrations = (res, params) => {
   const query = new URLSearchParams(params).toString();

@@ -190,10 +190,13 @@ const getInstagramConnectionForUser = async (userId) => {
 
   const accessToken = decrypt(integration.tokens.accessToken);
   const igUserId = integration.providerAccountId;
-  const graphVersion =
+  const graphVersion = (
     integration.metadata?.graphVersion ||
     process.env.INSTAGRAM_GRAPH_VERSION ||
-    DEFAULT_INSTAGRAM_GRAPH_VERSION;
+    DEFAULT_INSTAGRAM_GRAPH_VERSION
+  )
+    .trim()
+    .toLowerCase();
 
   Integration.updateOne(
     { _id: integration._id },
