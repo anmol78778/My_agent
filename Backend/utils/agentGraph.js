@@ -1,4 +1,3 @@
-import { ChatGroq } from "@langchain/groq";
 import {
   Command,
   END,
@@ -23,6 +22,7 @@ import { fileURLToPath } from "node:url";
 
 import { getMcpTools } from "../mcp/langraph-mcp.js";
 import Integration from "../models/integration.model.js";
+import { invokeWithFallback } from "../config/llm.js";
 import {
   APPROVAL_TOOL_NAMES,
   DEFAULT_TIMEZONE,
@@ -34,13 +34,7 @@ import {
 
 dotenv.config({
   path: fileURLToPath(new URL("../.env", import.meta.url)),
-});
-
-const llm = new ChatGroq({
-  model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
-  apiKey: process.env.GROQ_API_KEY,
-  temperature: 0,
-  maxRetries: 2,
+  quiet: true,
 });
 
 const agentGraphCache = new Map();
@@ -168,7 +162,7 @@ const evaluateMathExpression = (raw) => {
 };
 
 // Truncate long ToolMessage / HumanMessage content WITHOUT breaking LangChain message instances
-const limitMessageContext = (message, maxChars = 6000) => {
+const limitMessageContext = (message, maxChars = 2500) => {
   if (!message || typeof message.content !== "string") {
     return message;
   }
@@ -196,8 +190,8 @@ const limitMessageContext = (message, maxChars = 6000) => {
   return message;
 };
 
-// Keep a clean recent window that never starts on an orphaned ToolMessage
-const buildRecentMessages = (messages = [], maxMessages = 14) => {
+// Keep a compact recent window (saves TPM) that never starts on an orphaned ToolMessage
+const buildRecentMessages = (messages = [], maxMessages = 6) => {
   let slice = messages.slice(-maxMessages);
   while (slice.length > 0 && slice[0]?._getType?.() === "tool") {
     slice = slice.slice(1);
@@ -405,6 +399,116 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
     );
   }
 
+  // Google Drive Read: list_drive_files & read_drive_file
+  const listDriveMCPTool = findTool(mcpTools, [
+    "list_drive_files",
+    "automate_list_drive_files",
+  ]);
+  const readDriveMCPTool = findTool(mcpTools, [
+    "read_drive_file",
+    "automate_read_drive_file",
+  ]);
+  if (isToolEnabled(enabledSet, TOOL_IDS.DRIVE_READ)) {
+    if (listDriveMCPTool) {
+      finalTools.push(
+        new DynamicStructuredTool({
+          name: "list_drive_files",
+          description:
+            "Search or list files and folders in the user's connected Google Drive.",
+          schema: z.object({
+            query: z.string().trim().max(200).optional().describe("File name or full-text search query"),
+            mimeType: z.string().trim().max(150).optional().describe("Optional MIME type filter"),
+            folderId: z.string().trim().max(120).optional().describe("Optional parent folder ID"),
+            maxResults: z.number().int().min(1).max(25).default(10).describe("Maximum files to return"),
+          }),
+          func: async (args) => {
+            const authToken = makeAuthToken(userId);
+            const result = await listDriveMCPTool.invoke({ authToken, ...args });
+            return normalizeToolOutput(result);
+          },
+        })
+      );
+    }
+
+    if (readDriveMCPTool) {
+      finalTools.push(
+        new DynamicStructuredTool({
+          name: "read_drive_file",
+          description:
+            "Read content and metadata of a Google Drive file (Google Docs, Sheets, Slides, TXT, CSV, JSON, Markdown) by fileId. Call list_drive_files first if you don't know the fileId.",
+          schema: z.object({
+            fileId: z.string().trim().min(1).describe("Google Drive file ID"),
+          }),
+          func: async ({ fileId }) => {
+            const authToken = makeAuthToken(userId);
+            const result = await readDriveMCPTool.invoke({ authToken, fileId });
+            return normalizeToolOutput(result);
+          },
+        })
+      );
+    }
+  }
+
+  // Google Drive Write: create_drive_file (approval required)
+  const createDriveMCPTool = findTool(mcpTools, [
+    "create_drive_file",
+    "automate_create_drive_file",
+  ]);
+  if (createDriveMCPTool && isToolEnabled(enabledSet, TOOL_IDS.DRIVE_WRITE)) {
+    finalTools.push(
+      new DynamicStructuredTool({
+        name: "create_drive_file",
+        description:
+          "Create a new Google Doc, plain text/Markdown/CSV/JSON file, or folder in the user's Google Drive. The app automatically requests user approval before creating.",
+        schema: z.object({
+          name: z.string().trim().min(1).max(200).describe("File or folder name"),
+          mimeType: z
+            .enum([
+              "application/vnd.google-apps.document",
+              "application/vnd.google-apps.folder",
+              "text/plain",
+              "text/markdown",
+              "text/csv",
+              "application/json",
+            ])
+            .default("application/vnd.google-apps.document")
+            .describe("MIME type"),
+          content: z.string().max(50000).optional().describe("Optional initial text content"),
+          folderId: z.string().trim().min(1).optional().describe("Optional parent folder ID"),
+        }),
+        func: async (args) => {
+          const authToken = makeAuthToken(userId);
+          const result = await createDriveMCPTool.invoke({ authToken, ...args });
+          return normalizeToolOutput(result);
+        },
+      })
+    );
+  }
+
+  // Google Drive Delete: delete_drive_file (approval required)
+  const deleteDriveMCPTool = findTool(mcpTools, [
+    "delete_drive_file",
+    "automate_delete_drive_file",
+  ]);
+  if (deleteDriveMCPTool && isToolEnabled(enabledSet, TOOL_IDS.DRIVE_DELETE)) {
+    finalTools.push(
+      new DynamicStructuredTool({
+        name: "delete_drive_file",
+        description:
+          "Move a Google Drive file or folder to Trash by fileId (recoverable). Call list_drive_files first if you don't know the fileId. The app automatically requests user approval before moving to Trash.",
+        schema: z.object({
+          fileId: z.string().trim().min(1).describe("Google Drive file ID"),
+          name: z.string().trim().max(200).optional().describe("File name for display on approval card"),
+        }),
+        func: async (args) => {
+          const authToken = makeAuthToken(userId);
+          const result = await deleteDriveMCPTool.invoke({ authToken, ...args });
+          return normalizeToolOutput(result);
+        },
+      })
+    );
+  }
+
   // Instagram Read: get_instagram_profile & list_instagram_media
   const igProfileMCPTool = findTool(mcpTools, [
     "get_instagram_profile",
@@ -494,6 +598,7 @@ const getLiveConnectionSummary = async (userId) => {
     const calendarConnected =
       gServices.includes(SERVICES.GOOGLE_CALENDAR) ||
       gServices.includes("google_calender");
+    const driveConnected = gServices.includes(SERVICES.GOOGLE_DRIVE);
     const igExpired =
       igConn?.tokens?.expiresAt && new Date(igConn.tokens.expiresAt) < new Date();
     const igConnected =
@@ -502,6 +607,7 @@ const getLiveConnectionSummary = async (userId) => {
     return [
       `- Gmail: ${gmailConnected ? `CONNECTED (${googleConn?.account?.email || "Google account"})` : "NOT CONNECTED"}`,
       `- Google Calendar: ${calendarConnected ? `CONNECTED (${googleConn?.account?.email || "Google account"})` : "NOT CONNECTED"}`,
+      `- Google Drive: ${driveConnected ? `CONNECTED (${googleConn?.account?.email || "Google account"})` : "NOT CONNECTED"}`,
       `- Instagram: ${igConnected ? `CONNECTED (@${igConn?.account?.username || "account"})` : "NOT CONNECTED"}`,
     ].join("\n");
   } catch {
@@ -520,8 +626,6 @@ export const createAgentGraph = async (agent, userId) => {
   const finalTools = buildAgentTools(mcpTools, agent?.tools || [], userId);
   const enabledToolNames = finalTools.map((t) => t.name);
 
-  const model = finalTools.length > 0 ? llm.bindTools(finalTools) : llm;
-
   const allToolLabels = {
     [TOOL_IDS.CALCULATOR]: "Calculator",
     [TOOL_IDS.WEB_SEARCH]: "Web Search",
@@ -530,6 +634,9 @@ export const createAgentGraph = async (agent, userId) => {
     [TOOL_IDS.CALENDAR_READ]: "Read Calendar",
     [TOOL_IDS.CALENDAR_CREATE]: "Create Calendar Events",
     [TOOL_IDS.CALENDAR_DELETE]: "Delete Calendar Events",
+    [TOOL_IDS.DRIVE_READ]: "Read Google Drive",
+    [TOOL_IDS.DRIVE_WRITE]: "Create Google Drive Files",
+    [TOOL_IDS.DRIVE_DELETE]: "Trash Google Drive Files",
     [TOOL_IDS.INSTAGRAM_READ]: "Read Instagram",
     [TOOL_IDS.INSTAGRAM_PUBLISH]: "Publish to Instagram",
   };
@@ -593,6 +700,12 @@ CALENDAR GUIDELINES:
 - Default event duration is 30 minutes if not specified.
 - Always format startDateTime and endDateTime as ISO 8601 strings with explicit timezone offset (e.g. 2026-12-23T15:00:00+05:30).
 
+GOOGLE DRIVE GUIDELINES:
+- Use list_drive_files to search files or find a fileId before reading or trashing.
+- Use read_drive_file to read Google Docs, Sheets, Slides, or text files and summarize accurately.
+- Use create_drive_file to create Google Docs, folders, or text/Markdown/CSV/JSON files (approval card pauses automatically).
+- Use delete_drive_file only to move a file to Trash (approval card pauses automatically).
+
 INSTAGRAM GUIDELINES:
 - Use get_instagram_profile / list_instagram_media for read-only account queries.
 - Use publish_instagram_image ONLY when the user explicitly asks to post/publish an image AND a public HTTPS image URL is provided. If the image URL is missing, ask the user for it.
@@ -600,12 +713,12 @@ INSTAGRAM GUIDELINES:
   };
 
   const chatNode = async (state) => {
-    const [systemPrompt] = await Promise.all([buildSystemPrompt()]);
-    const recentMessages = buildRecentMessages(state.messages, 14);
-    const response = await model.invoke([
-      new SystemMessage(systemPrompt),
-      ...recentMessages,
-    ]);
+    const systemPrompt = await buildSystemPrompt();
+    const recentMessages = buildRecentMessages(state.messages, 6);
+    const response = await invokeWithFallback(
+      [new SystemMessage(systemPrompt), ...recentMessages],
+      { tools: finalTools }
+    );
     return { messages: [response] };
   };
 

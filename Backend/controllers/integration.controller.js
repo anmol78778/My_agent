@@ -147,6 +147,7 @@ export const googleCallback = async (req, res) => {
         ...normalizedExisting,
         SERVICES.GMAIL,
         SERVICES.GOOGLE_CALENDAR,
+        SERVICES.GOOGLE_DRIVE,
       ]),
     ];
 
@@ -500,6 +501,14 @@ export const getIntegrations = async (req, res) => {
         },
         google_calendar: {
           connected: calendarConnected,
+          email: googleConnection?.account?.email || null,
+          displayName: googleConnection?.account?.displayName || null,
+          profilePicture: googleConnection?.account?.profilePicture || null,
+          connectedAt: googleConnection?.connectedAt || null,
+          status: googleConnection?.status || "disconnected",
+        },
+        google_drive: {
+          connected: googleServices.includes(SERVICES.GOOGLE_DRIVE),
           email: googleConnection?.account?.email || null,
           displayName: googleConnection?.account?.displayName || null,
           profilePicture: googleConnection?.account?.profilePicture || null,

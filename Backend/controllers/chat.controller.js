@@ -10,6 +10,7 @@ import Message from "../models/message.model.js";
 import ActionLog from "../models/actionLog.model.js";
 import { createAgentGraph } from "../utils/agentGraph.js";
 import { deleteThreadCheckpoints } from "../config/mongoClient.js";
+import { formatChatError } from "../config/llm.js";
 
 const escapeRegex = (str) =>
   String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -292,8 +293,9 @@ export const chat = async (req, res) => {
       console.error("Background chat persistence error:", err.message);
     });
   } catch (error) {
-    console.error("Chat controller error:", error);
-    return res.status(500).json({ message: `Chat error: ${error.message}` });
+    console.error("Chat controller error:", error.message || error);
+    const formatted = formatChatError(error);
+    return res.status(formatted.status).json({ message: formatted.message });
   }
 };
 
@@ -394,10 +396,9 @@ export const agentChat = async (req, res) => {
       latencyMs,
     });
   } catch (error) {
-    console.error("Agent chat controller error:", error);
-    return res.status(500).json({
-      message: `Agent chat error: ${error.message}`,
-    });
+    console.error("Agent chat controller error:", error.message || error);
+    const formatted = formatChatError(error);
+    return res.status(formatted.status).json({ message: formatted.message });
   }
 };
 
@@ -561,10 +562,9 @@ export const approveAgentAction = async (req, res) => {
       });
     }
   } catch (error) {
-    console.error("Approve agent action error:", error);
-    return res.status(500).json({
-      message: `Approval error: ${error.message}`,
-    });
+    console.error("Approve agent action error:", error.message || error);
+    const formatted = formatChatError(error);
+    return res.status(formatted.status).json({ message: formatted.message });
   }
 };
 

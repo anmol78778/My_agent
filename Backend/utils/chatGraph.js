@@ -1,4 +1,3 @@
-import { ChatGroq } from "@langchain/groq";
 import {
   END,
   MessagesAnnotation,
@@ -6,27 +5,14 @@ import {
   StateGraph,
 } from "@langchain/langgraph";
 import { SystemMessage } from "@langchain/core/messages";
-import dotenv from "dotenv";
-import { fileURLToPath } from "node:url";
 import { getSharedCheckpointer } from "../config/mongoClient.js";
-
-dotenv.config({
-  path: fileURLToPath(new URL("../.env", import.meta.url)),
-  quiet: true,
-});
-
-const llm = new ChatGroq({
-  model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
-  apiKey: process.env.GROQ_API_KEY,
-  temperature: 0,
-  maxRetries: 2,
-});
+import { invokeWithFallback } from "../config/llm.js";
 
 const chatNode = async (state) => {
-  const recentMessages = state.messages.slice(-10);
-  const response = await llm.invoke([
+  const recentMessages = state.messages.slice(-8);
+  const response = await invokeWithFallback([
     new SystemMessage(
-      "You are Automate AI, a concise and helpful assistant. If the user wants to use Gmail, Google Calendar, Instagram, or Web Search tools, remind them to select or create an agent with those tools enabled."
+      "You are Automate AI, a concise and helpful assistant. If the user wants to use Gmail, Google Calendar, Google Drive, Instagram, or Web Search tools, remind them to select or create an agent with those tools enabled."
     ),
     ...recentMessages,
   ]);

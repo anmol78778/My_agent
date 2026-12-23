@@ -49,6 +49,27 @@ export const AVAILABLE_TOOLS = [
     requiresApproval: true,
   },
   {
+    id: "drive.read",
+    name: "Read Google Drive",
+    category: "Google Drive",
+    description: "Search files and read Google Docs, Sheets, Slides, and text files",
+    requiresApproval: false,
+  },
+  {
+    id: "drive.write",
+    name: "Create Drive Files",
+    category: "Google Drive",
+    description: "Create Google Docs, folders, or text/Markdown/CSV/JSON files",
+    requiresApproval: true,
+  },
+  {
+    id: "drive.delete",
+    name: "Trash Drive Files",
+    category: "Google Drive",
+    description: "Move app-created Google Drive files or folders to Trash",
+    requiresApproval: true,
+  },
+  {
     id: "instagram.read",
     name: "Read Instagram",
     category: "Instagram",
@@ -82,6 +103,16 @@ export const ACTION_TOOL_META = {
   delete_calendar_event: {
     title: "Delete Calendar Event",
     subtitle: "Google Calendar",
+    accent: "text-red-300 border-red-400/20 bg-red-500/10",
+  },
+  create_drive_file: {
+    title: "Create Drive File",
+    subtitle: "Google Drive",
+    accent: "text-amber-300 border-amber-400/20 bg-amber-500/10",
+  },
+  delete_drive_file: {
+    title: "Move Drive File to Trash",
+    subtitle: "Google Drive",
     accent: "text-red-300 border-red-400/20 bg-red-500/10",
   },
   publish_instagram_image: {

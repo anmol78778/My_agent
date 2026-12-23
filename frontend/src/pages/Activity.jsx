@@ -56,6 +56,8 @@ const ACTION_LABELS = {
   send_email: "Send Email",
   create_calendar_event: "Create Event",
   delete_calendar_event: "Delete Event",
+  create_drive_file: "Create Drive File",
+  delete_drive_file: "Trash Drive File",
   publish_instagram_image: "Publish IG Post",
 };
 
@@ -94,6 +96,12 @@ const summarizeDetails = (action, details = {}) => {
   }
   if (action === "delete_calendar_event") {
     return details.summary || details.eventId || "Calendar event";
+  }
+  if (action === "create_drive_file") {
+    return `${details.name || "Untitled"} (${details.mimeType || "doc"})`;
+  }
+  if (action === "delete_drive_file") {
+    return details.name || details.fileId || "Drive file";
   }
   if (action === "publish_instagram_image") {
     return details.caption || details.imageUrl || "Instagram post";
@@ -673,6 +681,8 @@ function Activity() {
                   <option value="send_email">Send Email</option>
                   <option value="create_calendar_event">Create Event</option>
                   <option value="delete_calendar_event">Delete Event</option>
+                  <option value="create_drive_file">Create Drive File</option>
+                  <option value="delete_drive_file">Trash Drive File</option>
                   <option value="publish_instagram_image">Publish IG Post</option>
                 </select>
               </div>

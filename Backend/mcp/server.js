@@ -762,8 +762,324 @@ server.registerTool(
   }
 );
 
+// Helper: Escape single quotes and backslashes for Google Drive query syntax
+const escapeDriveQuery = (value) =>
+  String(value || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+
+const GOOGLE_EXPORT_MAP = {
+  "application/vnd.google-apps.document": {
+    exportMime: "text/plain",
+    label: "Google Doc",
+  },
+  "application/vnd.google-apps.spreadsheet": {
+    exportMime: "text/csv",
+    label: "Google Sheet",
+  },
+  "application/vnd.google-apps.presentation": {
+    exportMime: "text/plain",
+    label: "Google Slides",
+  },
+};
+
+const READABLE_TEXT_MIME_PREFIXES = ["text/"];
+const READABLE_TEXT_MIMES = new Set([
+  "application/json",
+  "application/xml",
+  "application/javascript",
+  "application/x-yaml",
+  "application/csv",
+]);
+
+const isReadableTextMime = (mimeType = "") =>
+  READABLE_TEXT_MIMES.has(mimeType) ||
+  READABLE_TEXT_MIME_PREFIXES.some((prefix) => mimeType.startsWith(prefix));
+
 // ---------------------------------------------------------------------------
-// 4. INSTAGRAM TOOLS: get_instagram_profile, list_instagram_media, publish_instagram_image
+// 4. GOOGLE DRIVE TOOLS: list_drive_files, read_drive_file, create_drive_file, delete_drive_file
+// ---------------------------------------------------------------------------
+server.registerTool(
+  "list_drive_files",
+  {
+    description:
+      "List or search files and folders in the authenticated user's Google Drive. Supports name search, folder filter, and MIME type filter (e.g. 'application/vnd.google-apps.folder', 'application/vnd.google-apps.document', 'application/pdf').",
+    inputSchema: z.object({
+      authToken: z.string().min(1),
+      query: z.string().trim().max(200).optional(),
+      mimeType: z.string().trim().max(150).optional(),
+      folderId: z.string().trim().max(120).optional(),
+      maxResults: z.number().int().min(1).max(25).default(10),
+    }),
+  },
+  async ({ authToken, query, mimeType, folderId, maxResults }) => {
+    try {
+      const userId = verifyAuthToken(authToken);
+      const { oauthClient } = await getGoogleOAuthClientForUser(
+        userId,
+        SERVICES.GOOGLE_DRIVE
+      );
+      const drive = google.drive({ version: "v3", auth: oauthClient });
+
+      const clauses = ["trashed = false"];
+      if (query) {
+        const escaped = escapeDriveQuery(query);
+        clauses.push(`(name contains '${escaped}' or fullText contains '${escaped}')`);
+      }
+      if (mimeType) {
+        clauses.push(`mimeType = '${escapeDriveQuery(mimeType)}'`);
+      }
+      if (folderId) {
+        clauses.push(`'${escapeDriveQuery(folderId)}' in parents`);
+      }
+
+      const response = await drive.files.list({
+        q: clauses.join(" and "),
+        pageSize: maxResults,
+        orderBy: "modifiedTime desc",
+        fields:
+          "files(id, name, mimeType, size, modifiedTime, webViewLink, parents, owners(displayName,emailAddress))",
+      });
+
+      const files = (response.data.files || []).map((file) => ({
+        id: file.id,
+        name: file.name,
+        mimeType: file.mimeType,
+        size: file.size ? Number(file.size) : null,
+        modifiedTime: file.modifiedTime,
+        webViewLink: file.webViewLink || null,
+        parents: file.parents || [],
+        owner: file.owners?.[0]?.emailAddress || file.owners?.[0]?.displayName || null,
+      }));
+
+      return ok({
+        success: true,
+        count: files.length,
+        files,
+      });
+    } catch (error) {
+      console.error("[MCP] list_drive_files error:", error);
+      return fail(formatApiError(error, "Failed to list Google Drive files"));
+    }
+  }
+);
+
+server.registerTool(
+  "read_drive_file",
+  {
+    description:
+      "Read text content and metadata of a Google Drive file by its fileId (supports Google Docs, Sheets as CSV, Slides, TXT, Markdown, CSV, JSON). Call list_drive_files first if you don't know the fileId.",
+    inputSchema: z.object({
+      authToken: z.string().min(1),
+      fileId: z.string().trim().min(1),
+    }),
+  },
+  async ({ authToken, fileId }) => {
+    try {
+      const userId = verifyAuthToken(authToken);
+      const { oauthClient } = await getGoogleOAuthClientForUser(
+        userId,
+        SERVICES.GOOGLE_DRIVE
+      );
+      const drive = google.drive({ version: "v3", auth: oauthClient });
+
+      const metaResp = await drive.files.get({
+        fileId,
+        fields: "id, name, mimeType, size, modifiedTime, webViewLink, description",
+      });
+      const file = metaResp.data;
+      const mimeType = file.mimeType || "";
+      const maxLen = 8000;
+
+      // Export Google Workspace native files as readable text/csv
+      if (GOOGLE_EXPORT_MAP[mimeType]) {
+        const exportResp = await drive.files.export(
+          { fileId, mimeType: GOOGLE_EXPORT_MAP[mimeType].exportMime },
+          { responseType: "text" }
+        );
+        const text = String(exportResp.data || "").trim();
+        const truncated = text.length > maxLen;
+        return ok({
+          success: true,
+          file: {
+            id: file.id,
+            name: file.name,
+            type: GOOGLE_EXPORT_MAP[mimeType].label,
+            mimeType,
+            modifiedTime: file.modifiedTime,
+            webViewLink: file.webViewLink || null,
+            content: truncated ? `${text.slice(0, maxLen)}\n\n[truncated]` : text,
+          },
+        });
+      }
+
+      // Download plain-text / JSON / CSV / Markdown files directly
+      if (isReadableTextMime(mimeType)) {
+        const mediaResp = await drive.files.get(
+          { fileId, alt: "media" },
+          { responseType: "text" }
+        );
+        const raw =
+          typeof mediaResp.data === "string"
+            ? mediaResp.data
+            : JSON.stringify(mediaResp.data, null, 2);
+        const text = raw.trim();
+        const truncated = text.length > maxLen;
+        return ok({
+          success: true,
+          file: {
+            id: file.id,
+            name: file.name,
+            mimeType,
+            size: file.size ? Number(file.size) : null,
+            modifiedTime: file.modifiedTime,
+            webViewLink: file.webViewLink || null,
+            content: truncated ? `${text.slice(0, maxLen)}\n\n[truncated]` : text,
+          },
+        });
+      }
+
+      // Binary files (PDF, images, videos, folders): return metadata & link
+      return ok({
+        success: true,
+        file: {
+          id: file.id,
+          name: file.name,
+          mimeType,
+          size: file.size ? Number(file.size) : null,
+          modifiedTime: file.modifiedTime,
+          webViewLink: file.webViewLink || null,
+          description: file.description || "",
+          content: null,
+          note: "This file format is binary or a folder. Use webViewLink to open it directly in Google Drive.",
+        },
+      });
+    } catch (error) {
+      console.error("[MCP] read_drive_file error:", error);
+      return fail(formatApiError(error, "Failed to read Google Drive file"));
+    }
+  }
+);
+
+server.registerTool(
+  "create_drive_file",
+  {
+    description:
+      "Create a new text file, Google Doc, Markdown/CSV/JSON file, or folder in the authenticated user's Google Drive. Only execute after explicit user approval.",
+    inputSchema: z.object({
+      authToken: z.string().min(1),
+      name: z.string().trim().min(1).max(200),
+      mimeType: z
+        .enum([
+          "application/vnd.google-apps.document",
+          "application/vnd.google-apps.folder",
+          "text/plain",
+          "text/markdown",
+          "text/csv",
+          "application/json",
+        ])
+        .default("application/vnd.google-apps.document"),
+      content: z.string().max(50000).optional(),
+      folderId: z.string().trim().min(1).optional(),
+    }),
+  },
+  async ({ authToken, name, mimeType, content, folderId }) => {
+    try {
+      const userId = verifyAuthToken(authToken);
+      const { oauthClient } = await getGoogleOAuthClientForUser(
+        userId,
+        SERVICES.GOOGLE_DRIVE
+      );
+      const drive = google.drive({ version: "v3", auth: oauthClient });
+
+      const requestBody = {
+        name,
+        mimeType,
+        ...(folderId ? { parents: [folderId] } : {}),
+      };
+
+      const isFolder = mimeType === "application/vnd.google-apps.folder";
+      const isGoogleDoc = mimeType === "application/vnd.google-apps.document";
+
+      let response;
+      if (isFolder || !content) {
+        response = await drive.files.create({
+          requestBody,
+          fields: "id, name, mimeType, webViewLink, createdTime",
+        });
+      } else {
+        response = await drive.files.create({
+          requestBody,
+          media: {
+            mimeType: isGoogleDoc ? "text/plain" : mimeType,
+            body: content,
+          },
+          fields: "id, name, mimeType, webViewLink, createdTime",
+        });
+      }
+
+      return ok({
+        success: true,
+        message: isFolder
+          ? "Google Drive folder created successfully"
+          : "Google Drive file created successfully",
+        file: response.data,
+      });
+    } catch (error) {
+      console.error("[MCP] create_drive_file error:", error);
+      return fail(formatApiError(error, "Failed to create Google Drive file"));
+    }
+  }
+);
+
+server.registerTool(
+  "delete_drive_file",
+  {
+    description:
+      "Move a Google Drive file or folder to Trash (recoverable) by fileId. Only works on files created/opened by AutomateAI under drive.file scope. Only execute after explicit user approval.",
+    inputSchema: z.object({
+      authToken: z.string().min(1),
+      fileId: z.string().trim().min(1),
+      name: z.string().trim().max(200).optional(),
+    }),
+  },
+  async ({ authToken, fileId, name }) => {
+    try {
+      const userId = verifyAuthToken(authToken);
+      const { oauthClient } = await getGoogleOAuthClientForUser(
+        userId,
+        SERVICES.GOOGLE_DRIVE
+      );
+      const drive = google.drive({ version: "v3", auth: oauthClient });
+
+      const response = await drive.files.update({
+        fileId,
+        requestBody: { trashed: true },
+        fields: "id, name, trashed",
+      });
+
+      return ok({
+        success: true,
+        message: "Google Drive file moved to Trash successfully",
+        file: {
+          id: response.data.id,
+          name: response.data.name || name || fileId,
+          trashed: response.data.trashed,
+        },
+      });
+    } catch (error) {
+      console.error("[MCP] delete_drive_file error:", error);
+      const rawMsg = formatApiError(error, "Failed to trash Google Drive file");
+      if (/insufficient|permission|not writable/i.test(rawMsg)) {
+        return fail(
+          "Cannot trash this file because it wasn't created by AutomateAI (current OAuth uses the safe 'drive.file' scope). Move it to Trash manually in Google Drive, or switch to full 'drive' scope if needed."
+        );
+      }
+      return fail(rawMsg);
+    }
+  }
+);
+
+// ---------------------------------------------------------------------------
+// 5. INSTAGRAM TOOLS: get_instagram_profile, list_instagram_media, publish_instagram_image
 // ---------------------------------------------------------------------------
 server.registerTool(
   "get_instagram_profile",

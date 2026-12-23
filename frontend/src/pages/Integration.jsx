@@ -6,6 +6,7 @@ import {
   Calendar,
   CheckCircle2,
   ExternalLink,
+  HardDrive,
   Mail,
   RefreshCcw,
   Unlink,
@@ -89,6 +90,7 @@ function Integration() {
   const [integrations, setIntegrations] = useState({
     gmail: { connected: false, email: null },
     google_calendar: { connected: false, email: null },
+    google_drive: { connected: false, email: null },
     instagram: { connected: false, username: null },
   });
 
@@ -228,7 +230,9 @@ function Integration() {
   };
 
   const googleConnected =
-    integrations.gmail?.connected || integrations.google_calendar?.connected;
+    integrations.gmail?.connected ||
+    integrations.google_calendar?.connected ||
+    integrations.google_drive?.connected;
 
   const cards = [
     {
@@ -247,8 +251,8 @@ function Integration() {
       connectKey: "google",
       disconnectKey: "google-disconnect",
       note: googleConnected
-        ? "Shared with Google Calendar"
-        : "Connects both Gmail and Google Calendar",
+        ? "Shared with Google Calendar & Drive"
+        : "Connects Gmail, Calendar & Google Drive",
     },
     {
       id: "google_calendar",
@@ -270,8 +274,32 @@ function Integration() {
       connectKey: "google",
       disconnectKey: "google-disconnect",
       note: googleConnected
-        ? "Shared with Gmail"
-        : "Connects both Gmail and Google Calendar",
+        ? "Shared with Gmail & Google Drive"
+        : "Connects Gmail, Calendar & Google Drive",
+    },
+    {
+      id: "google_drive",
+      name: "Google Drive",
+      description:
+        "Search Drive, read Docs/Sheets/Slides/text files, create new files or folders, and trash files with approval.",
+      icon: HardDrive,
+      iconBg: "bg-amber-500/15 text-amber-300 border-amber-400/20",
+      connected: Boolean(integrations.google_drive?.connected),
+      accountLabel: integrations.google_drive?.email,
+      capabilities: [
+        "list_drive_files",
+        "read_drive_file",
+        "create_drive_file",
+        "delete_drive_file",
+      ],
+      isConfigured: configured.google,
+      connectHandler: handleConnectGoogle,
+      disconnectHandler: handleDisconnectGoogle,
+      connectKey: "google",
+      disconnectKey: "google-disconnect",
+      note: googleConnected
+        ? "Shared with Gmail & Google Calendar"
+        : "Connects Gmail, Calendar & Google Drive (reconnect if previously linked)",
     },
     {
       id: "instagram",
@@ -378,7 +406,7 @@ function Integration() {
               <p className="text-sm">Checking connected accounts...</p>
             </div>
           ) : (
-            <div className="mt-8 grid gap-5 md:grid-cols-3">
+            <div className="mt-8 grid gap-5 md:grid-cols-2">
               {cards.map((card) => {
                 const Icon = card.icon;
                 const isConnecting = actionLoading === card.connectKey;

@@ -151,6 +151,43 @@ function ApprovalActionDetails({ action }) {
           </>
         )}
 
+        {action?.name === "create_drive_file" && (
+          <>
+            <p>
+              <span className="text-zinc-500">Name:</span> {args.name}
+            </p>
+            <p>
+              <span className="text-zinc-500">Type:</span>{" "}
+              {args.mimeType || "application/vnd.google-apps.document"}
+            </p>
+            {args.folderId && (
+              <p className="font-mono text-[11px] text-zinc-500">
+                Folder ID: {args.folderId}
+              </p>
+            )}
+            {args.content && (
+              <p className="mt-1 max-h-32 overflow-y-auto whitespace-pre-wrap rounded-lg border border-white/5 bg-white/[0.03] p-2 text-zinc-200">
+                {args.content}
+              </p>
+            )}
+          </>
+        )}
+
+        {action?.name === "delete_drive_file" && (
+          <>
+            <p>
+              <span className="text-zinc-500">File:</span>{" "}
+              {args.name || args.fileId}
+            </p>
+            <p className="font-mono text-[11px] text-zinc-500">
+              ID: {args.fileId}
+            </p>
+            <p className="text-[11px] text-zinc-400">
+              Moves the file to Trash (recoverable in Google Drive).
+            </p>
+          </>
+        )}
+
         {action?.name === "publish_instagram_image" && (
           <>
             {args.imageUrl && (
