@@ -1,6 +1,7 @@
 import {
   Activity,
   ArrowUpIcon,
+  BadgeCheck,
   Bot,
   Check,
   ChevronDown,
@@ -11,6 +12,7 @@ import {
   RefreshCcw,
   Settings2,
   ShieldAlert,
+  ShieldOff,
   SquarePen,
   UserRound,
   Workflow,
@@ -30,7 +32,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { logout } from "@/features/auth";
+import { logout, logoutAllDevices } from "@/features/auth";
 import { setUserData } from "@/redux/userSlice";
 import { setSelectedAgent } from "@/redux/agentSlice";
 import {
@@ -406,6 +408,16 @@ function Home() {
     }
   };
 
+  const handleLogOutAll = async () => {
+    setLogoutLoading(true);
+    try {
+      await logoutAllDevices();
+    } finally {
+      dispatch(setUserData(null));
+      setLogoutLoading(false);
+    }
+  };
+
   const sendMessage = async () => {
     const trimmed = message.trim();
     const attachedUrl = imageUrl.trim();
@@ -712,26 +724,45 @@ function Home() {
               >
                 <div className="flex items-center gap-3 px-3 py-3">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">
-                      {userData?.name || "User"}
+                    <p className="flex items-center gap-1.5 truncate text-sm font-medium">
+                      <span className="truncate">
+                        {userData?.name || "User"}
+                      </span>
+                      {userData?.emailVerified && (
+                        <BadgeCheck
+                          size={14}
+                          className="shrink-0 text-sky-400"
+                          title="Verified email"
+                        />
+                      )}
                     </p>
                     <p className="truncate text-xs text-zinc-500">
                       {userData?.email || ""}
+                    </p>
+                    <p className="mt-1 text-[10px] capitalize text-zinc-600">
+                      Signed in via {userData?.authProvider || "google"}
+                      {userData?.role === "admin" ? " · Admin" : ""}
                     </p>
                   </div>
                 </div>
                 <DropdownMenuSeparator className={menuSeparator} />
                 <DropdownMenuItem
                   onClick={handleLogOut}
-                  className="cursor-pointer gap-2.5 rounded-xl py-2.5 text-red-400 focus:bg-red-500/10 focus:text-red-400"
+                  className="cursor-pointer gap-2.5 rounded-xl py-2 text-red-400 focus:bg-red-500/10 focus:text-red-400"
                 >
                   {logoutLoading ? (
                     "Logging out..."
                   ) : (
                     <>
-                      <LogOut size={16} /> Logout
+                      <LogOut size={15} /> Logout
                     </>
                   )}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={handleLogOutAll}
+                  className="cursor-pointer gap-2.5 rounded-xl py-2 text-xs text-zinc-400 focus:bg-red-500/10 focus:text-red-300"
+                >
+                  <ShieldOff size={14} /> Logout all devices
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

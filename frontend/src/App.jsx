@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router";
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  Navigate,
+  useLocation,
+} from "react-router";
 import { useDispatch, useSelector } from "react-redux";
 import { RefreshCcw } from "lucide-react";
 
@@ -9,15 +15,42 @@ import Agents from "./pages/Agents";
 import Integration from "./pages/Integration";
 import CreateAgent from "./pages/CreateAgent";
 import Activity from "./pages/Activity";
+import { setUnauthorizedHandler } from "./api";
 import { me } from "./features/auth";
 import { getAllAgents } from "./features/agent";
 import { setUserData } from "./redux/userSlice";
 import { setAgents, setAgentsLoading } from "./redux/agentSlice";
 
+function ProtectedRoute({ userData, children }) {
+  const location = useLocation();
+  if (!userData) {
+    const from = `${location.pathname}${location.search}`;
+    return <Navigate to="/login" state={{ from }} replace />;
+  }
+  return children;
+}
+
+function PublicLoginRoute({ userData }) {
+  const location = useLocation();
+  const redirectTo = location.state?.from || "/";
+  if (userData) {
+    return <Navigate to={redirectTo} replace />;
+  }
+  return <Login />;
+}
+
 function App() {
   const dispatch = useDispatch();
   const { userData } = useSelector((state) => state.user);
   const [authChecked, setAuthChecked] = useState(false);
+
+  // Automatically clear Redux user when refresh token also expires/revokes
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      dispatch(setUserData(null));
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [dispatch]);
 
   useEffect(() => {
     const fetchUser = async () => {
@@ -70,31 +103,55 @@ function App() {
       <Routes>
         <Route
           path="/login"
-          element={userData ? <Navigate to="/" replace /> : <Login />}
+          element={<PublicLoginRoute userData={userData} />}
         />
         <Route
           path="/"
-          element={userData ? <Home /> : <Navigate to="/login" replace />}
+          element={
+            <ProtectedRoute userData={userData}>
+              <Home />
+            </ProtectedRoute>
+          }
         />
         <Route
           path="/agents"
-          element={userData ? <Agents /> : <Navigate to="/login" replace />}
+          element={
+            <ProtectedRoute userData={userData}>
+              <Agents />
+            </ProtectedRoute>
+          }
         />
         <Route
           path="/agents/new"
-          element={userData ? <CreateAgent /> : <Navigate to="/login" replace />}
+          element={
+            <ProtectedRoute userData={userData}>
+              <CreateAgent />
+            </ProtectedRoute>
+          }
         />
         <Route
           path="/agents/:id/edit"
-          element={userData ? <CreateAgent /> : <Navigate to="/login" replace />}
+          element={
+            <ProtectedRoute userData={userData}>
+              <CreateAgent />
+            </ProtectedRoute>
+          }
         />
         <Route
           path="/integrations"
-          element={userData ? <Integration /> : <Navigate to="/login" replace />}
+          element={
+            <ProtectedRoute userData={userData}>
+              <Integration />
+            </ProtectedRoute>
+          }
         />
         <Route
           path="/activity"
-          element={userData ? <Activity /> : <Navigate to="/login" replace />}
+          element={
+            <ProtectedRoute userData={userData}>
+              <Activity />
+            </ProtectedRoute>
+          }
         />
         <Route
           path="/integration"
