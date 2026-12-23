@@ -22,11 +22,13 @@ import dotenv from "dotenv";
 import { fileURLToPath } from "node:url";
 
 import { getMcpTools } from "../mcp/langraph-mcp.js";
+import Integration from "../models/integration.model.js";
 import {
   APPROVAL_TOOL_NAMES,
   DEFAULT_TIMEZONE,
   MCP_JWT_AUDIENCE,
   MCP_JWT_ISSUER,
+  SERVICES,
   TOOL_IDS,
 } from "../config/constants.js";
 
@@ -474,6 +476,39 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
   return finalTools;
 };
 
+const getLiveConnectionSummary = async (userId) => {
+  try {
+    const integrations = await Integration.find({
+      userId,
+      status: "connected",
+    })
+      .select("provider services account.email account.username tokens.expiresAt -_id")
+      .read("secondaryPreferred")
+      .lean();
+
+    const googleConn = integrations.find((i) => i.provider === "google");
+    const igConn = integrations.find((i) => i.provider === "instagram");
+    const gServices = googleConn?.services || [];
+
+    const gmailConnected = gServices.includes(SERVICES.GMAIL);
+    const calendarConnected =
+      gServices.includes(SERVICES.GOOGLE_CALENDAR) ||
+      gServices.includes("google_calender");
+    const igExpired =
+      igConn?.tokens?.expiresAt && new Date(igConn.tokens.expiresAt) < new Date();
+    const igConnected =
+      Boolean(igConn?.services?.includes(SERVICES.INSTAGRAM)) && !igExpired;
+
+    return [
+      `- Gmail: ${gmailConnected ? `CONNECTED (${googleConn?.account?.email || "Google account"})` : "NOT CONNECTED"}`,
+      `- Google Calendar: ${calendarConnected ? `CONNECTED (${googleConn?.account?.email || "Google account"})` : "NOT CONNECTED"}`,
+      `- Instagram: ${igConnected ? `CONNECTED (@${igConn?.account?.username || "account"})` : "NOT CONNECTED"}`,
+    ].join("\n");
+  } catch {
+    return "- Account status unavailable (attempt the requested tool directly to verify).";
+  }
+};
+
 export const createAgentGraph = async (agent, userId) => {
   const cacheKey = getGraphCacheKey(agent, userId);
   const cached = agentGraphCache.get(cacheKey);
@@ -486,12 +521,6 @@ export const createAgentGraph = async (agent, userId) => {
   const enabledToolNames = finalTools.map((t) => t.name);
 
   const model = finalTools.length > 0 ? llm.bindTools(finalTools) : llm;
-
-  const currentDateTime = new Intl.DateTimeFormat("en-IN", {
-    timeZone: DEFAULT_TIMEZONE,
-    dateStyle: "full",
-    timeStyle: "long",
-  }).format(new Date());
 
   const allToolLabels = {
     [TOOL_IDS.CALCULATOR]: "Calculator",
@@ -509,7 +538,17 @@ export const createAgentGraph = async (agent, userId) => {
     .filter(([id]) => !enabledToolIdsSet.has(id))
     .map(([, label]) => label);
 
-  const systemPrompt = `You are ${agent?.name || "AutoMate AI"}, an intelligent personal automation assistant.
+  const buildSystemPrompt = async () => {
+    const [liveConnections] = await Promise.all([
+      getLiveConnectionSummary(userId),
+    ]);
+    const currentDateTime = new Intl.DateTimeFormat("en-IN", {
+      timeZone: DEFAULT_TIMEZONE,
+      dateStyle: "full",
+      timeStyle: "long",
+    }).format(new Date());
+
+    return `You are ${agent?.name || "AutoMate AI"}, an intelligent personal automation assistant.
 
 AGENT INSTRUCTIONS:
 ${agent?.instructions || "Help users with their daily tasks accurately and efficiently."}
@@ -519,6 +558,9 @@ CURRENT TIME:
 - Current date/time: ${currentDateTime}
 - Timezone: ${DEFAULT_TIMEZONE} (UTC+05:30).
 - Resolve relative dates such as "today", "tomorrow", or "next Monday" using this timestamp.
+
+LIVE CONNECTED ACCOUNTS (authoritative real-time state — overrides ANY earlier message in this chat):
+${liveConnections}
 
 ENABLED TOOLS:
 ${enabledToolNames.length > 0 ? enabledToolNames.join(", ") : "None"}
@@ -533,7 +575,7 @@ GENERAL RULES:
 - Ask questions only when essential details are missing.
 - Never claim an action succeeded unless confirmed by a tool result.
 - Never ask for API keys, tokens, passwords, or user IDs.
-- ALWAYS invoke the requested tool fresh when the user asks to perform an action again — NEVER assume an earlier tool error (such as unauthorized_client, expired token, or disabled API) is still occurring, because the user may have just fixed it.
+- TRUST "LIVE CONNECTED ACCOUNTS" over earlier chat messages! If Gmail/Calendar/Instagram shows CONNECTED above and the tool is in ENABLED TOOLS, ALWAYS call the tool immediately — NEVER repeat an earlier "not connected" or "unauthorized_client" error from chat history.
 - If the user asks for an action whose tool is in DISABLED TOOLS, clearly tell them which tool name to enable on "${agent?.name || "this agent"}" via **My Agents → Edit** (do NOT just say you lack the capability).
 
 APPROVAL WORKFLOW:
@@ -555,8 +597,10 @@ INSTAGRAM GUIDELINES:
 - Use get_instagram_profile / list_instagram_media for read-only account queries.
 - Use publish_instagram_image ONLY when the user explicitly asks to post/publish an image AND a public HTTPS image URL is provided. If the image URL is missing, ask the user for it.
 `;
+  };
 
   const chatNode = async (state) => {
+    const [systemPrompt] = await Promise.all([buildSystemPrompt()]);
     const recentMessages = buildRecentMessages(state.messages, 14);
     const response = await model.invoke([
       new SystemMessage(systemPrompt),

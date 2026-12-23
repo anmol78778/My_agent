@@ -75,16 +75,34 @@ const extractToolExecutionOutcome = (result) => {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i];
     if (msg?._getType?.() === "tool") {
+      if (msg.status === "error") {
+        return {
+          status: "failed",
+          reason: String(msg.content || "Tool execution failed").slice(0, 500),
+        };
+      }
+
+      // Unwrap MCP content block array if present
+      let rawText = "";
+      if (typeof msg.content === "string") {
+        rawText = msg.content;
+      } else if (Array.isArray(msg.content)) {
+        rawText = msg.content
+          .map((item) => (typeof item === "string" ? item : item?.text || ""))
+          .join("\n");
+      } else {
+        rawText = JSON.stringify(msg.content || "");
+      }
+
       try {
-        const parsed =
-          typeof msg.content === "string"
-            ? JSON.parse(msg.content)
-            : msg.content;
+        const parsed = JSON.parse(rawText);
         if (parsed && typeof parsed === "object") {
           if (parsed.success === false || parsed.error) {
             return {
               status: "failed",
-              reason: String(parsed.error || parsed.message || "Tool execution failed").slice(0, 500),
+              reason: String(
+                parsed.error || parsed.message || "Tool execution failed"
+              ).slice(0, 500),
             };
           }
           if (parsed.success === true) {
@@ -92,7 +110,13 @@ const extractToolExecutionOutcome = (result) => {
           }
         }
       } catch {
-        // Non-JSON tool content, treat as completed if not error text
+        // Non-JSON text: detect common failure phrasing from MCP error strings
+        if (/not connected|failed|unauthorized|invalid_grant|expired/i.test(rawText)) {
+          return {
+            status: "failed",
+            reason: rawText.trim().slice(0, 500),
+          };
+        }
       }
       return { status: "completed", reason: null };
     }
