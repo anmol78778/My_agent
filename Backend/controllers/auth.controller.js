@@ -1,5 +1,6 @@
 import { getAuth } from "firebase-admin/auth";
 import { app } from "../config/firebase.js";
+import { appCache, CACHE_KEYS } from "../config/cache.js";
 import User from "../models/user.model.js";
 import {
   clearAuthCookies,
@@ -123,6 +124,7 @@ export const login = async (req, res) => {
     }
 
     setAuthCookies(res, user);
+    appCache.del(CACHE_KEYS.user(String(user._id)));
 
     return res.status(200).json({
       success: true,
@@ -176,6 +178,7 @@ export const refreshSession = async (req, res) => {
 
     // Rotate access & refresh cookies cleanly
     setAuthCookies(res, user);
+    appCache.del(CACHE_KEYS.user(String(user._id)));
 
     return res.status(200).json({
       success: true,
@@ -216,6 +219,8 @@ export const logoutAllDevices = async (req, res) => {
     )
       .select("firebaseUid")
       .lean();
+
+    appCache.del(CACHE_KEYS.user(String(userId)));
 
     // Best-effort Firebase refresh token revocation
     if (updated?.firebaseUid) {
@@ -264,6 +269,8 @@ export const updateProfile = async (req, res) => {
         message: "User not found",
       });
     }
+
+    appCache.del(CACHE_KEYS.user(String(req.user._id)));
 
     return res.status(200).json({
       success: true,

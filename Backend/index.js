@@ -6,6 +6,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import mongoose from "mongoose";
 import connectDb from "./config/db.js";
+import { appCache, closeCache } from "./config/cache.js";
 import { closeSharedMongoClient } from "./config/mongoClient.js";
 import { getMcpTools } from "./mcp/langraph-mcp.js";
 import authRouter from "./routes/auth.routes.js";
@@ -15,6 +16,7 @@ import integrationRouter from "./routes/integration.routes.js";
 import activityRouter from "./routes/activity.routes.js";
 import {
   createRateLimiter,
+  gzipCompression,
   requestLogger,
   securityHeaders,
 } from "./middleware/security.js";
@@ -25,6 +27,7 @@ const PORT = Number(process.env.PORT) || 8000;
 app.disable("x-powered-by");
 app.use(securityHeaders);
 app.use(requestLogger);
+app.use(gzipCompression);
 
 app.use(
   cors({
@@ -65,6 +68,7 @@ app.get("/health", (req, res) => {
     success: readyState === 1,
     status: readyState === 1 ? "ok" : "degraded",
     database: dbStateMap[readyState] || "unknown",
+    cache: appCache.stats(),
     uptimeSeconds: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
   });
@@ -113,6 +117,7 @@ const shutdown = async (signal) => {
   await Promise.allSettled([
     mongoose.connection.close(),
     closeSharedMongoClient(),
+    closeCache(),
   ]);
   process.exit(0);
 };

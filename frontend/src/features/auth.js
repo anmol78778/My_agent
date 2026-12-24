@@ -1,8 +1,10 @@
 import { signOut } from "firebase/auth";
 import api from "@/api";
 import { auth } from "@/firebase";
+import { clearClientCache } from "@/lib/cache";
 
 export const login = async (token, name) => {
+  clearClientCache();
   const { data } = await api.post("/api/auth/login", {
     token,
     ...(name ? { name } : {}),
@@ -16,6 +18,7 @@ export const refreshSession = async () => {
 };
 
 export const logout = async () => {
+  clearClientCache();
   try {
     const { data } = await api.post("/api/auth/logout");
     return data;
@@ -25,6 +28,7 @@ export const logout = async () => {
 };
 
 export const logoutAllDevices = async () => {
+  clearClientCache();
   try {
     const { data } = await api.post("/api/auth/logout-all");
     return data;

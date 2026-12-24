@@ -1,8 +1,14 @@
 import api from "@/api";
+import { getCached, setCached } from "@/lib/cache";
 
-export const getActivitySummary = async (days = 30) => {
+export const getActivitySummary = async (days = 30, { force = false } = {}) => {
+  const cacheKey = `activity:summary:${days}`;
+  if (!force) {
+    const cached = getCached(cacheKey);
+    if (cached) return cached;
+  }
   const { data } = await api.get(`/api/activity/summary?days=${days}`);
-  return data;
+  return setCached(cacheKey, data, 30_000);
 };
 
 export const getActivityLogs = async ({

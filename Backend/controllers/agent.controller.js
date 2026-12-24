@@ -1,6 +1,9 @@
 import mongoose from "mongoose";
 import Agent from "../models/agent.model.js";
 import { TOOL_IDS } from "../config/constants.js";
+import { appCache, CACHE_KEYS } from "../config/cache.js";
+
+const AGENTS_CACHE_TTL_MS = 60_000;
 
 const ALLOWED_TOOL_IDS = new Set(Object.values(TOOL_IDS));
 
@@ -38,6 +41,8 @@ export const createAgent = async (req, res) => {
       userId,
     });
 
+    appCache.del(CACHE_KEYS.agents(String(userId)));
+
     return res.status(201).json(agent);
   } catch (error) {
     if (error?.code === 11000) {
@@ -54,9 +59,15 @@ export const createAgent = async (req, res) => {
 export const getAllAgents = async (req, res) => {
   try {
     const userId = req.user._id;
-    const agents = await Agent.find({ userId })
-      .sort({ createdAt: -1 })
-      .lean();
+    const agents = await appCache.getOrSet(
+      CACHE_KEYS.agents(String(userId)),
+      AGENTS_CACHE_TTL_MS,
+      () =>
+        Agent.find({ userId })
+          .sort({ createdAt: -1 })
+          .read("secondaryPreferred")
+          .lean()
+    );
     return res.status(200).json(agents);
   } catch (error) {
     return res.status(500).json({
@@ -136,6 +147,8 @@ export const updateAgent = async (req, res) => {
       return res.status(404).json({ message: "Agent not found" });
     }
 
+    appCache.del(CACHE_KEYS.agents(String(userId)));
+
     return res.status(200).json(agent);
   } catch (error) {
     return res.status(500).json({
@@ -157,6 +170,8 @@ export const deleteAgent = async (req, res) => {
     if (!agent) {
       return res.status(404).json({ message: "Agent not found" });
     }
+
+    appCache.del(CACHE_KEYS.agents(String(userId)));
 
     return res.status(200).json({ success: true, agent });
   } catch (error) {

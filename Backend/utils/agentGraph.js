@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { getMcpTools } from "../mcp/langraph-mcp.js";
 import Integration from "../models/integration.model.js";
 import { invokeWithFallback } from "../config/llm.js";
+import { appCache, CACHE_KEYS } from "../config/cache.js";
 import {
   APPROVAL_TOOL_NAMES,
   DEFAULT_TIMEZONE,
@@ -580,36 +581,45 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
   return finalTools;
 };
 
+const LIVE_CONN_TTL_MS = 60_000;
+
 const getLiveConnectionSummary = async (userId) => {
   try {
-    const integrations = await Integration.find({
-      userId,
-      status: "connected",
-    })
-      .select("provider services account.email account.username tokens.expiresAt -_id")
-      .read("secondaryPreferred")
-      .lean();
+    return await appCache.getOrSet(
+      CACHE_KEYS.liveConnections(String(userId)),
+      LIVE_CONN_TTL_MS,
+      async () => {
+        const integrations = await Integration.find({
+          userId,
+          status: "connected",
+        })
+          .select("provider services account.email account.username tokens.expiresAt -_id")
+          .read("secondaryPreferred")
+          .lean();
 
-    const googleConn = integrations.find((i) => i.provider === "google");
-    const igConn = integrations.find((i) => i.provider === "instagram");
-    const gServices = googleConn?.services || [];
+        const googleConn = integrations.find((i) => i.provider === "google");
+        const igConn = integrations.find((i) => i.provider === "instagram");
+        const gServices = googleConn?.services || [];
 
-    const gmailConnected = gServices.includes(SERVICES.GMAIL);
-    const calendarConnected =
-      gServices.includes(SERVICES.GOOGLE_CALENDAR) ||
-      gServices.includes("google_calender");
-    const driveConnected = gServices.includes(SERVICES.GOOGLE_DRIVE);
-    const igExpired =
-      igConn?.tokens?.expiresAt && new Date(igConn.tokens.expiresAt) < new Date();
-    const igConnected =
-      Boolean(igConn?.services?.includes(SERVICES.INSTAGRAM)) && !igExpired;
+        const gmailConnected = gServices.includes(SERVICES.GMAIL);
+        const calendarConnected =
+          gServices.includes(SERVICES.GOOGLE_CALENDAR) ||
+          gServices.includes("google_calender");
+        const driveConnected = gServices.includes(SERVICES.GOOGLE_DRIVE);
+        const igExpired =
+          igConn?.tokens?.expiresAt &&
+          new Date(igConn.tokens.expiresAt) < new Date();
+        const igConnected =
+          Boolean(igConn?.services?.includes(SERVICES.INSTAGRAM)) && !igExpired;
 
-    return [
-      `- Gmail: ${gmailConnected ? `CONNECTED (${googleConn?.account?.email || "Google account"})` : "NOT CONNECTED"}`,
-      `- Google Calendar: ${calendarConnected ? `CONNECTED (${googleConn?.account?.email || "Google account"})` : "NOT CONNECTED"}`,
-      `- Google Drive: ${driveConnected ? `CONNECTED (${googleConn?.account?.email || "Google account"})` : "NOT CONNECTED"}`,
-      `- Instagram: ${igConnected ? `CONNECTED (@${igConn?.account?.username || "account"})` : "NOT CONNECTED"}`,
-    ].join("\n");
+        return [
+          `- Gmail: ${gmailConnected ? `CONNECTED (${googleConn?.account?.email || "Google account"})` : "NOT CONNECTED"}`,
+          `- Google Calendar: ${calendarConnected ? `CONNECTED (${googleConn?.account?.email || "Google account"})` : "NOT CONNECTED"}`,
+          `- Google Drive: ${driveConnected ? `CONNECTED (${googleConn?.account?.email || "Google account"})` : "NOT CONNECTED"}`,
+          `- Instagram: ${igConnected ? `CONNECTED (@${igConn?.account?.username || "account"})` : "NOT CONNECTED"}`,
+        ].join("\n");
+      }
+    );
   } catch {
     return "- Account status unavailable (attempt the requested tool directly to verify).";
   }

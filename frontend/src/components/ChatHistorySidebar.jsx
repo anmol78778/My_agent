@@ -16,15 +16,60 @@ import { Button } from "@/components/ui/button";
 const hideScrollbar =
   "[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
 
+const USER_TIMEZONE =
+  Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata";
+
+// YYYY-MM-DD calendar day key in user's local timezone (avoids UTC/DST off-by-one bugs)
+const getLocalDayKey = (date) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: USER_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+
+const parseValidDate = (conv) => {
+  const candidates = [conv?.lastMessageAt, conv?.updatedAt, conv?.createdAt];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  return null;
+};
+
+const formatChatTime = (conv, todayKey, yesterdayKey) => {
+  const dt = parseValidDate(conv);
+  if (!dt) return "";
+  const dayKey = getLocalDayKey(dt);
+  if (dayKey === todayKey || dayKey === yesterdayKey) {
+    return new Intl.DateTimeFormat("en-IN", {
+      timeZone: USER_TIMEZONE,
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    }).format(dt);
+  }
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: USER_TIMEZONE,
+    day: "numeric",
+    month: "short",
+    ...(dt.getFullYear() !== new Date().getFullYear()
+      ? { year: "numeric" }
+      : {}),
+  }).format(dt);
+};
+
 const groupConversationsByDate = (conversations) => {
   const now = new Date();
-  const startOfToday = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate()
-  );
-  const startOfYesterday = new Date(startOfToday.getTime() - 86_400_000);
-  const startOfLastWeek = new Date(startOfToday.getTime() - 7 * 86_400_000);
+  const todayKey = getLocalDayKey(now);
+  const yesterdayDate = new Date(now);
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+  const yesterdayKey = getLocalDayKey(yesterdayDate);
+
+  const sevenDaysAgoDate = new Date(now);
+  sevenDaysAgoDate.setDate(sevenDaysAgoDate.getDate() - 7);
+  const sevenDaysAgoKey = getLocalDayKey(sevenDaysAgoDate);
 
   const groups = {
     Today: [],
@@ -33,20 +78,40 @@ const groupConversationsByDate = (conversations) => {
     Older: [],
   };
 
-  for (const conv of conversations) {
-    const dt = new Date(conv.lastMessageAt || conv.createdAt || Date.now());
-    if (dt >= startOfToday) {
+  // Sort newest first by real timestamp before grouping
+  const sorted = [...conversations].sort((a, b) => {
+    const ta = parseValidDate(a)?.getTime() || 0;
+    const tb = parseValidDate(b)?.getTime() || 0;
+    return tb - ta;
+  });
+
+  for (const conv of sorted) {
+    const dt = parseValidDate(conv);
+    if (!dt) {
+      groups.Older.push(conv);
+      continue;
+    }
+
+    const dayKey = getLocalDayKey(dt);
+    if (dayKey === todayKey) {
       groups.Today.push(conv);
-    } else if (dt >= startOfYesterday) {
+    } else if (dayKey === yesterdayKey) {
       groups.Yesterday.push(conv);
-    } else if (dt >= startOfLastWeek) {
+    } else if (dayKey > sevenDaysAgoKey && dayKey < yesterdayKey) {
       groups["Previous 7 Days"].push(conv);
+    } else if (dayKey > todayKey) {
+      // Guard against minor future clock skew
+      groups.Today.push(conv);
     } else {
       groups.Older.push(conv);
     }
   }
 
-  return Object.entries(groups).filter(([, items]) => items.length > 0);
+  return {
+    todayKey,
+    yesterdayKey,
+    entries: Object.entries(groups).filter(([, items]) => items.length > 0),
+  };
 };
 
 export function ChatHistorySidebar({
@@ -65,8 +130,11 @@ export function ChatHistorySidebar({
   const [editingId, setEditingId] = useState(null);
   const [draftTitle, setDraftTitle] = useState("");
 
-  const grouped = useMemo(
-    () => groupConversationsByDate(Array.isArray(conversations) ? conversations : []),
+  const { entries: grouped, todayKey, yesterdayKey } = useMemo(
+    () =>
+      groupConversationsByDate(
+        Array.isArray(conversations) ? conversations : []
+      ),
     [conversations]
   );
 
@@ -152,7 +220,9 @@ export function ChatHistorySidebar({
         </div>
 
         {/* Conversation list */}
-        <div className={`min-h-0 flex-1 overflow-y-auto px-2.5 pb-4 ${hideScrollbar}`}>
+        <div
+          className={`min-h-0 flex-1 overflow-y-auto px-2.5 pb-4 ${hideScrollbar}`}
+        >
           {loading ? (
             <div className="flex items-center justify-center gap-2 py-12 text-xs text-zinc-500">
               <RefreshCcw size={14} className="animate-spin" />
@@ -181,6 +251,11 @@ export function ChatHistorySidebar({
                     {items.map((conv) => {
                       const isActive = conv._id === activeConversationId;
                       const isEditing = editingId === conv._id;
+                      const displayTime = formatChatTime(
+                        conv,
+                        todayKey,
+                        yesterdayKey
+                      );
 
                       return (
                         <div
@@ -242,17 +317,30 @@ export function ChatHistorySidebar({
                                 </p>
                                 <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500">
                                   {conv.agentName ? (
-                                    <span className="inline-flex items-center gap-1 truncate text-violet-300/80">
+                                    <span className="inline-flex max-w-20 items-center gap-1 truncate text-violet-300/80">
                                       <Bot size={10} className="shrink-0" />
                                       <span className="truncate">
                                         {conv.agentName}
                                       </span>
                                     </span>
                                   ) : (
-                                    <span>Default Chat</span>
+                                    <span className="shrink-0">Default</span>
+                                  )}
+                                  {displayTime && (
+                                    <>
+                                      <span>·</span>
+                                      <span
+                                        className="shrink-0"
+                                        title={parseValidDate(conv)?.toLocaleString("en-IN")}
+                                      >
+                                        {displayTime}
+                                      </span>
+                                    </>
                                   )}
                                   <span>·</span>
-                                  <span>{conv.messageCount || 0} msgs</span>
+                                  <span className="shrink-0">
+                                    {conv.messageCount || 0} msgs
+                                  </span>
                                 </div>
                               </>
                             )}

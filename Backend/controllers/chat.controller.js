@@ -11,6 +11,27 @@ import ActionLog from "../models/actionLog.model.js";
 import { createAgentGraph } from "../utils/agentGraph.js";
 import { deleteThreadCheckpoints } from "../config/mongoClient.js";
 import { formatChatError } from "../config/llm.js";
+import {
+  appCache,
+  CACHE_KEYS,
+  invalidateUserActivity,
+  invalidateUserConversations,
+} from "../config/cache.js";
+
+const CONVS_CACHE_TTL_MS = 20_000;
+
+// Look up user's agent from cached list before hitting MongoDB
+const findUserAgentCached = async (userId, agentName) => {
+  const idStr = String(userId);
+  const cachedAgents = await appCache.get(CACHE_KEYS.agents(idStr));
+  if (Array.isArray(cachedAgents)) {
+    const hit = cachedAgents.find((a) => a.name === agentName);
+    if (hit) return hit;
+  }
+  return Agent.findOne({ name: agentName, userId })
+    .read("secondaryPreferred")
+    .lean();
+};
 
 const escapeRegex = (str) =>
   String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -268,6 +289,8 @@ export const chat = async (req, res) => {
     const latencyMs = Date.now() - startedAt;
 
     // Return answer immediately; persist readable DB records in parallel in background
+    invalidateUserConversations(req.user._id);
+    invalidateUserActivity(req.user._id);
     res.status(200).json({
       aiResponse: lastMessage,
       conversationId,
@@ -313,13 +336,7 @@ export const agentChat = async (req, res) => {
       return res.status(400).json({ message: "Agent name is required" });
     }
 
-    // Read from secondaryPreferred so normal agent lookups never stall on primary
-    const existingAgent = await Agent.findOne({
-      name: agent,
-      userId: req.user._id,
-    })
-      .read("secondaryPreferred")
-      .lean();
+    const existingAgent = await findUserAgentCached(req.user._id, agent);
 
     if (!existingAgent) {
       return res.status(404).json({ message: `Agent "${agent}" not found` });
@@ -387,6 +404,8 @@ export const agentChat = async (req, res) => {
       });
     }
 
+    invalidateUserConversations(req.user._id);
+    invalidateUserActivity(req.user._id);
     return res.status(200).json({
       ...payload,
       conversationId,
@@ -417,12 +436,7 @@ export const approveAgentAction = async (req, res) => {
         .json({ message: "Approval decision (boolean) is required" });
     }
 
-    const existingAgent = await Agent.findOne({
-      name: agent,
-      userId: req.user._id,
-    })
-      .read("secondaryPreferred")
-      .lean();
+    const existingAgent = await findUserAgentCached(req.user._id, agent);
 
     if (!existingAgent) {
       return res.status(404).json({ message: `Agent "${agent}" not found` });
@@ -596,6 +610,15 @@ export const getConversations = async (req, res) => {
       ];
     }
 
+    const canCache = !search && !agentId && page === 1;
+    const convCacheKey = `${CACHE_KEYS.conversationsPrefix(String(userId))}${page}:${limit}`;
+    if (canCache) {
+      const cached = await appCache.get(convCacheKey);
+      if (cached) {
+        return res.status(200).json(cached);
+      }
+    }
+
     // Fetch limit + 1 to detect hasMore WITHOUT running a second countDocuments query
     const rows = await Conversation.find(filter)
       .select(
@@ -609,8 +632,7 @@ export const getConversations = async (req, res) => {
 
     const hasMore = rows.length > limit;
     const conversations = hasMore ? rows.slice(0, limit) : rows;
-
-    return res.status(200).json({
+    const responsePayload = {
       success: true,
       conversations,
       pagination: {
@@ -618,7 +640,13 @@ export const getConversations = async (req, res) => {
         limit,
         hasMore,
       },
-    });
+    };
+
+    if (canCache) {
+      await appCache.set(convCacheKey, responsePayload, CONVS_CACHE_TTL_MS);
+    }
+
+    return res.status(200).json(responsePayload);
   } catch (error) {
     return res.status(500).json({
       success: false,
@@ -698,6 +726,7 @@ export const renameConversation = async (req, res) => {
       return res.status(404).json({ message: "Conversation not found" });
     }
 
+    invalidateUserConversations(userId);
     return res.status(200).json({ success: true, conversation });
   } catch (error) {
     return res.status(500).json({
@@ -725,6 +754,8 @@ export const deleteConversation = async (req, res) => {
       return res.status(404).json({ message: "Conversation not found" });
     }
 
+    invalidateUserConversations(userId);
+    invalidateUserActivity(userId);
     res.status(200).json({
       success: true,
       message: "Conversation deleted successfully",

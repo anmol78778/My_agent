@@ -8,11 +8,18 @@ import {
 import Integration from "../models/integration.model.js";
 import { decrypt, encrypt } from "../config/encrypt-decrypt.js";
 import {
+  appCache,
+  CACHE_KEYS,
+  invalidateUserIntegrations,
+} from "../config/cache.js";
+import {
   DEFAULT_INSTAGRAM_GRAPH_VERSION,
   isGoogleOAuthConfigured,
   isInstagramOAuthConfigured,
   SERVICES,
 } from "../config/constants.js";
+
+const INTEGRATIONS_CACHE_TTL_MS = 60_000;
 
 const INSTAGRAM_SCOPES = [
   "instagram_basic",
@@ -175,6 +182,7 @@ export const googleCallback = async (req, res) => {
     connection.status = "connected";
     connection.connectedAt = new Date();
     await connection.save();
+    invalidateUserIntegrations(userId);
 
     return redirectIntegrations(res, { google: "connected" });
   } catch (error) {
@@ -444,6 +452,7 @@ export const instaCallback = async (req, res) => {
     };
 
     await connection.save();
+    invalidateUserIntegrations(userId);
 
     return redirectIntegrations(res, { instagram: "connected" });
   } catch (error) {
@@ -461,72 +470,83 @@ export const instaCallback = async (req, res) => {
 export const getIntegrations = async (req, res) => {
   try {
     const userId = req.user._id;
-    const integrations = await Integration.find({
-      userId,
-      status: "connected",
-    })
-      .select("-tokens.accessToken -tokens.refreshToken")
-      .lean();
+    const payload = await appCache.getOrSet(
+      CACHE_KEYS.integrations(String(userId)),
+      INTEGRATIONS_CACHE_TTL_MS,
+      async () => {
+        const integrations = await Integration.find({
+          userId,
+          status: "connected",
+        })
+          .select("-tokens.accessToken -tokens.refreshToken")
+          .read("secondaryPreferred")
+          .lean();
 
-    const googleConnection = integrations.find(
-      (item) => item.provider === "google"
+        const googleConnection = integrations.find(
+          (item) => item.provider === "google"
+        );
+        const instagramConnection = integrations.find(
+          (item) => item.provider === "instagram"
+        );
+
+        const googleServices = googleConnection?.services || [];
+        const calendarConnected =
+          googleServices.includes(SERVICES.GOOGLE_CALENDAR) ||
+          googleServices.includes("google_calender");
+
+        const instagramExpired =
+          instagramConnection?.tokens?.expiresAt &&
+          new Date(instagramConnection.tokens.expiresAt) < new Date();
+
+        return {
+          success: true,
+          configured: {
+            google: isGoogleOAuthConfigured(),
+            instagram: isInstagramOAuthConfigured(),
+          },
+          integrations: {
+            gmail: {
+              connected: googleServices.includes(SERVICES.GMAIL),
+              email: googleConnection?.account?.email || null,
+              displayName: googleConnection?.account?.displayName || null,
+              profilePicture: googleConnection?.account?.profilePicture || null,
+              connectedAt: googleConnection?.connectedAt || null,
+              status: googleConnection?.status || "disconnected",
+            },
+            google_calendar: {
+              connected: calendarConnected,
+              email: googleConnection?.account?.email || null,
+              displayName: googleConnection?.account?.displayName || null,
+              profilePicture: googleConnection?.account?.profilePicture || null,
+              connectedAt: googleConnection?.connectedAt || null,
+              status: googleConnection?.status || "disconnected",
+            },
+            google_drive: {
+              connected: googleServices.includes(SERVICES.GOOGLE_DRIVE),
+              email: googleConnection?.account?.email || null,
+              displayName: googleConnection?.account?.displayName || null,
+              profilePicture: googleConnection?.account?.profilePicture || null,
+              connectedAt: googleConnection?.connectedAt || null,
+              status: googleConnection?.status || "disconnected",
+            },
+            instagram: {
+              connected:
+                Boolean(
+                  instagramConnection?.services?.includes(SERVICES.INSTAGRAM)
+                ) && !instagramExpired,
+              username: instagramConnection?.account?.username || null,
+              displayName: instagramConnection?.account?.displayName || null,
+              profilePicture:
+                instagramConnection?.account?.profilePicture || null,
+              connectedAt: instagramConnection?.connectedAt || null,
+              status: instagramConnection?.status || "disconnected",
+            },
+          },
+        };
+      }
     );
-    const instagramConnection = integrations.find(
-      (item) => item.provider === "instagram"
-    );
 
-    const googleServices = googleConnection?.services || [];
-    const calendarConnected =
-      googleServices.includes(SERVICES.GOOGLE_CALENDAR) ||
-      googleServices.includes("google_calender");
-
-    const instagramExpired =
-      instagramConnection?.tokens?.expiresAt &&
-      new Date(instagramConnection.tokens.expiresAt) < new Date();
-
-    return res.status(200).json({
-      success: true,
-      configured: {
-        google: isGoogleOAuthConfigured(),
-        instagram: isInstagramOAuthConfigured(),
-      },
-      integrations: {
-        gmail: {
-          connected: googleServices.includes(SERVICES.GMAIL),
-          email: googleConnection?.account?.email || null,
-          displayName: googleConnection?.account?.displayName || null,
-          profilePicture: googleConnection?.account?.profilePicture || null,
-          connectedAt: googleConnection?.connectedAt || null,
-          status: googleConnection?.status || "disconnected",
-        },
-        google_calendar: {
-          connected: calendarConnected,
-          email: googleConnection?.account?.email || null,
-          displayName: googleConnection?.account?.displayName || null,
-          profilePicture: googleConnection?.account?.profilePicture || null,
-          connectedAt: googleConnection?.connectedAt || null,
-          status: googleConnection?.status || "disconnected",
-        },
-        google_drive: {
-          connected: googleServices.includes(SERVICES.GOOGLE_DRIVE),
-          email: googleConnection?.account?.email || null,
-          displayName: googleConnection?.account?.displayName || null,
-          profilePicture: googleConnection?.account?.profilePicture || null,
-          connectedAt: googleConnection?.connectedAt || null,
-          status: googleConnection?.status || "disconnected",
-        },
-        instagram: {
-          connected:
-            Boolean(instagramConnection?.services?.includes(SERVICES.INSTAGRAM)) &&
-            !instagramExpired,
-          username: instagramConnection?.account?.username || null,
-          displayName: instagramConnection?.account?.displayName || null,
-          profilePicture: instagramConnection?.account?.profilePicture || null,
-          connectedAt: instagramConnection?.connectedAt || null,
-          status: instagramConnection?.status || "disconnected",
-        },
-      },
-    });
+    return res.status(200).json(payload);
   } catch (error) {
     return res.status(500).json({
       success: false,
@@ -560,6 +580,7 @@ export const disconnectGoogle = async (req, res) => {
     }
 
     await Integration.deleteMany({ userId, provider: "google" });
+    invalidateUserIntegrations(userId);
 
     return res.status(200).json({
       success: true,
@@ -588,6 +609,7 @@ export const disconnectInstagram = async (req, res) => {
     }
 
     await Integration.deleteMany({ userId, provider: "instagram" });
+    invalidateUserIntegrations(userId);
 
     return res.status(200).json({
       success: true,

@@ -94,10 +94,10 @@ function Integration() {
     instagram: { connected: false, username: null },
   });
 
-  const loadIntegrations = useCallback(async (showSpinner = true) => {
+  const loadIntegrations = useCallback(async (showSpinner = true, force = false) => {
     if (showSpinner) setLoading(true);
     try {
-      const data = await getIntegrations();
+      const data = await getIntegrations({ force });
       if (data?.integrations) setIntegrations(data.integrations);
       if (data?.configured) setConfigured(data.configured);
     } catch (error) {
@@ -373,7 +373,7 @@ function Integration() {
             <Button
               type="button"
               variant="ghost"
-              onClick={loadIntegrations}
+              onClick={() => loadIntegrations(true, true)}
               disabled={loading}
               className="h-9 gap-2 self-start rounded-xl border border-white/10 bg-white/[0.04] px-3 text-xs text-zinc-300 hover:bg-white/10 hover:text-white sm:self-auto"
             >

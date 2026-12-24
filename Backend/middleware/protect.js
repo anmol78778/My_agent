@@ -1,8 +1,11 @@
 import User from "../models/user.model.js";
+import { appCache, CACHE_KEYS } from "../config/cache.js";
 import {
   ACCESS_COOKIE_NAME,
   verifyAccessToken,
 } from "../config/authTokens.js";
+
+const USER_CACHE_TTL_MS = 30_000;
 
 const protect = async (req, res, next) => {
   try {
@@ -16,12 +19,17 @@ const protect = async (req, res, next) => {
     }
 
     const decoded = verifyAccessToken(token);
-    const user = await User.findById(decoded.sub)
-      .select(
-        "_id name email profilePicture firebaseUid authProvider emailVerified role tokenVersion isActive lastLoginAt loginCount createdAt"
-      )
-      .read("secondaryPreferred")
-      .lean();
+    const user = await appCache.getOrSet(
+      CACHE_KEYS.user(decoded.sub),
+      USER_CACHE_TTL_MS,
+      () =>
+        User.findById(decoded.sub)
+          .select(
+            "_id name email profilePicture firebaseUid authProvider emailVerified role tokenVersion isActive lastLoginAt loginCount createdAt"
+          )
+          .read("secondaryPreferred")
+          .lean()
+    );
 
     if (!user) {
       return res.status(401).json({

@@ -218,11 +218,11 @@ function Activity() {
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
 
-  const loadSummary = useCallback(async (rangeDays) => {
+  const loadSummary = useCallback(async (rangeDays, force = false) => {
     setSummaryLoading(true);
     setError("");
     try {
-      const data = await getActivitySummary(rangeDays);
+      const data = await getActivitySummary(rangeDays, { force });
       setSummary(data);
     } catch (err) {
       setError(
@@ -286,7 +286,7 @@ function Activity() {
   }, [statusFilter, actionFilter, search, loadLogs]);
 
   const handleRefresh = () => {
-    loadSummary(days);
+    loadSummary(days, true);
     loadLogs({ pageNum: 1, append: false, query: search });
   };
 

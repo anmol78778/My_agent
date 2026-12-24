@@ -8,7 +8,7 @@ export const createGoogleOAuthClient = () => {
   );
 };
 
-// Backwards-compatible default export if anything imports it directly
+
 export const googleOAuthClient = createGoogleOAuthClient();
 
 export const GOOGLE_SCOPES = [

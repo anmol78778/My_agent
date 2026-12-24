@@ -3,6 +3,9 @@ import Message from "../models/message.model.js";
 import Conversation from "../models/conversation.model.js";
 import ActionLog from "../models/actionLog.model.js";
 import { DEFAULT_TIMEZONE } from "../config/constants.js";
+import { appCache, CACHE_KEYS } from "../config/cache.js";
+
+const ACTIVITY_CACHE_TTL_MS = 30_000;
 
 const escapeRegex = (str) =>
   String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -51,6 +54,13 @@ export const getActivitySummary = async (req, res) => {
   try {
     const rawDays = Number.parseInt(req.query.days, 10) || 30;
     const days = ALLOWED_RANGES.has(rawDays) ? rawDays : 30;
+    const cacheKey = `${CACHE_KEYS.activityPrefix(String(req.user._id))}${days}`;
+
+    const cached = await appCache.get(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
     const userId = new mongoose.Types.ObjectId(req.user._id);
     const since = new Date(Date.now() - days * 86_400_000);
 
@@ -298,7 +308,7 @@ export const getActivitySummary = async (req, res) => {
       errorCount: row.errorCount || 0,
     }));
 
-    return res.status(200).json({
+    const responsePayload = {
       success: true,
       rangeDays: days,
       kpis: {
@@ -316,7 +326,10 @@ export const getActivitySummary = async (req, res) => {
       dailyStats: [...dailyMap.values()],
       actionBreakdown,
       agentBreakdown,
-    });
+    };
+
+    await appCache.set(cacheKey, responsePayload, ACTIVITY_CACHE_TTL_MS);
+    return res.status(200).json(responsePayload);
   } catch (error) {
     console.error("Activity summary error:", error);
     return res.status(500).json({
