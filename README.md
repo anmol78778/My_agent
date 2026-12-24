@@ -10,7 +10,7 @@
 ![alt text](image-2.png)
 
 ### Integrations
-![alt text](image-3.png)
+![alt text](image-9.png)
 
 ### Human-in-the-Loop Approval
 ![alt text](image-4.png)
