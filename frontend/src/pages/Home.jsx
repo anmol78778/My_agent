@@ -760,6 +760,18 @@ function Home() {
                 className={`w-64 ${menuContent}`}
               >
                 <div className="flex items-center gap-3 px-3 py-3">
+                  <div className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-full border border-white/10 bg-white/[0.06]">
+                    {userData?.profilePicture ? (
+                      <img
+                        src={userData.profilePicture}
+                        alt={userData?.name || "Profile"}
+                        referrerPolicy="no-referrer"
+                        className="size-full object-cover"
+                      />
+                    ) : (
+                      <UserRound size={18} className="text-zinc-300" />
+                    )}
+                  </div>
                   <div className="min-w-0 flex-1">
                     <p className="flex items-center gap-1.5 truncate text-sm font-medium">
                       <span className="truncate">
@@ -774,14 +786,38 @@ function Home() {
                       )}
                     </p>
                     <p className="truncate text-xs text-zinc-500">
-                      {userData?.email || ""}
+                      {userData?.username
+                        ? `@${userData.username}`
+                        : userData?.email || ""}
                     </p>
-                    <p className="mt-1 text-[10px] capitalize text-zinc-600">
-                      Signed in via {userData?.authProvider || "google"}
-                      {userData?.role === "admin" ? " · Admin" : ""}
-                    </p>
+                    {userData?.statusText ? (
+                      <p className="mt-1 truncate text-[10px] text-emerald-400/90">
+                        {userData.statusText}
+                      </p>
+                    ) : userData?.about ? (
+                      <p className="mt-1 truncate text-[10px] text-zinc-400">
+                        {userData.about}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[10px] capitalize text-zinc-600">
+                        Signed in via {userData?.authProvider || "google"}
+                        {userData?.role === "admin" ? " · Admin" : ""}
+                      </p>
+                    )}
                   </div>
                 </div>
+                <DropdownMenuSeparator className={menuSeparator} />
+                <DropdownMenuItem
+                  className={menuItem}
+                  render={
+                    <Link
+                      to="/profile"
+                      className="flex cursor-pointer items-center gap-2.5 py-2"
+                    />
+                  }
+                >
+                  <UserRound size={15} /> Edit Profile
+                </DropdownMenuItem>
                 <DropdownMenuSeparator className={menuSeparator} />
                 <DropdownMenuItem
                   onClick={handleLogOut}

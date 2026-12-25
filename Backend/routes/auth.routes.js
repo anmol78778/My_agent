@@ -1,5 +1,7 @@
 import express from "express";
 import {
+  checkUsernameAvailability,
+  getProfile,
   login,
   logout,
   logoutAllDevices,
@@ -23,6 +25,8 @@ authRouter.post("/refresh", refreshSession);
 authRouter.post("/logout", logout);
 authRouter.post("/logout-all", protect, logoutAllDevices);
 authRouter.get("/me", protect, me);
+authRouter.get("/profile", protect, getProfile);
+authRouter.get("/username-available", protect, checkUsernameAvailability);
 authRouter.patch("/profile", protect, updateProfile);
 
 export default authRouter;

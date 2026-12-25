@@ -6,6 +6,10 @@
 ### AI Agent Builder
 ![alt text](image.png)
 
+
+### Profile
+![alt text](image-10.png)
+
 ### AI Chat Interface
 ![alt text](image-2.png)
 

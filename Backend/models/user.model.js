@@ -24,6 +24,69 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    customProfilePicture: {
+      type: Boolean,
+      default: false,
+    },
+    customName: {
+      type: Boolean,
+      default: false,
+    },
+    coverPhoto: {
+      type: String,
+      default: "",
+      // Excluded by default so auth middleware & Redis user cache stay small/fast
+      select: false,
+    },
+    username: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      maxlength: 30,
+      default: "",
+    },
+    about: {
+      type: String,
+      trim: true,
+      maxlength: 160,
+      default: "",
+    },
+    statusText: {
+      type: String,
+      trim: true,
+      maxlength: 80,
+      default: "",
+    },
+    location: {
+      type: String,
+      trim: true,
+      maxlength: 80,
+      default: "",
+    },
+    website: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+      default: "",
+    },
+    phone: {
+      type: String,
+      trim: true,
+      maxlength: 24,
+      default: "",
+    },
+    timezone: {
+      type: String,
+      trim: true,
+      maxlength: 64,
+      default: "Asia/Kolkata",
+    },
+    socialLinks: {
+      github: { type: String, trim: true, maxlength: 200, default: "" },
+      linkedin: { type: String, trim: true, maxlength: 200, default: "" },
+      twitter: { type: String, trim: true, maxlength: 200, default: "" },
+      instagram: { type: String, trim: true, maxlength: 200, default: "" },
+    },
     authProvider: {
       type: String,
       enum: ["google", "password", "other"],
@@ -59,6 +122,15 @@ const userSchema = new mongoose.Schema(
     },
   },
   { timestamps: true }
+);
+
+// Unique username only when non-empty so users without a handle never collide
+userSchema.index(
+  { username: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { username: { $type: "string", $gt: "" } },
+  }
 );
 
 const User = mongoose.model("User", userSchema);

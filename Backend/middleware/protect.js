@@ -25,7 +25,7 @@ const protect = async (req, res, next) => {
       () =>
         User.findById(decoded.sub)
           .select(
-            "_id name email profilePicture firebaseUid authProvider emailVerified role tokenVersion isActive lastLoginAt loginCount createdAt"
+            "_id name username email profilePicture customProfilePicture customName about statusText location website phone timezone socialLinks firebaseUid authProvider emailVerified role tokenVersion isActive lastLoginAt loginCount createdAt"
           )
           .read("secondaryPreferred")
           .lean()

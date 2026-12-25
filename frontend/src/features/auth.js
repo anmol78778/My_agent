@@ -37,8 +37,21 @@ export const logoutAllDevices = async () => {
   }
 };
 
-export const updateProfile = async (name) => {
-  const { data } = await api.patch("/api/auth/profile", { name });
+export const getProfile = async () => {
+  const { data } = await api.get("/api/auth/profile");
+  return data;
+};
+
+export const checkUsernameAvailability = async (username) => {
+  const { data } = await api.get("/api/auth/username-available", {
+    params: { username },
+  });
+  return data;
+};
+
+export const updateProfile = async (payload) => {
+  const body = typeof payload === "string" ? { name: payload } : payload;
+  const { data } = await api.patch("/api/auth/profile", body);
   return data;
 };
 
