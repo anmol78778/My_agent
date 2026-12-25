@@ -238,34 +238,56 @@ The project is organized into frontend and backend modules to maintain separatio
 ```text
 AutomateAI/
 │
-├── Frontend/
-│   ├── src/
-│   │   ├── components/
-│   │   ├── pages/
-│   │   ├── redux/
-│   │   ├── services/
-│   │   └── ...
-│   └── ...
+├── .vscode/
 │
 ├── Backend/
 │   ├── config/
 │   ├── controllers/
+│   ├── mcp/
 │   ├── middleware/
 │   ├── models/
 │   ├── routes/
-│   ├── services/
-│   ├── agents/
-│   ├── tools/
-│   ├── integrations/
-│   └── ...
+│   ├── utils/
+│   ├── .env
+│   ├── index.js
+│   ├── package.json
+│   └── package-lock.json
 │
-├── screenshots/
+├── frontend/
+│   ├── public/
+│   ├── src/
+│   │   ├── App.jsx
+│   │   ├── firebase.js
+│   │   ├── index.css
+│   │   └── main.jsx
+│   ├── .env
+│   ├── .gitignore
+│   ├── components.json
+│   ├── eslint.config.js
+│   ├── index.html
+│   ├── jsconfig.json
+│   ├── package.json
+│   ├── package-lock.json
+│   └── vite.config.js
 │
+├── My_agent/
+│
+├── image.png
+├── image-1.png
+├── image-2.png
+├── image-3.png
+├── image-4.png
+├── image-5.png
+├── image-6.png
+├── image-7.png
+├── image-8.png
+├── image-9.png
+├── image-10.png
+├── image-11.png
+│
+├── ngrok.yml
+├── .gitignore
 └── README.md
-```
-
-*The directory structure above represents the logical organization of the application.*
-
 ---
 
 ## Getting Started
