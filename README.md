@@ -24,7 +24,7 @@ Built using the MERN stack, LangChain, LangGraph, and Model Context Protocol (MC
 ## Screenshots
 
 ### Dashboard
-![Dashboard](./image-1.png)
+![Dashboard](image-11.png)
 
 ### AI Agent Builder
 ![AI Agent Builder](./image.png)
