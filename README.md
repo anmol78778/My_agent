@@ -23,49 +23,32 @@ Built using the MERN stack, LangChain, LangGraph, and Model Context Protocol (MC
 
 ## Screenshots
 
-### 1. Dashboard
+### Dashboard
+![Dashboard](./image-1.png)
 
-The central workspace for accessing agents, monitoring automation activity, and navigating the platform.
+### AI Agent Builder
+![AI Agent Builder](./image.png)
 
-![Dashboard](screenshots/image-1.png)
+### AI Chat Interface
+![AI Chat Interface](./image-2.png)
 
-### 2. AI Agent Builder
+### Integrations
+![Integrations](./image-9.png)
 
-An interface for configuring custom AI agents and defining their capabilities.
+### Profile
+![Profile](./image-10.png)
 
-![AI Agent Builder](screenshots/image.png)
+### Human-in-the-Loop Approval
 
-### 3. AI Chat Interface
+![Approval Request](./image-4.png)
 
-An interactive interface for communicating with agents, submitting instructions, and initiating AI-powered workflows.
+![Approval Workflow](./image-5.png)
 
-![AI Chat Interface](screenshots/image-2.png)
+![Approval Review](./image-6.png)
 
-### 4. Integrations
+![Approval Confirmation](./image-7.png)
 
-Manage external service connections that extend the capabilities of AI agents.
-
-![Integrations](screenshots/image-9.png)
-
-### 5. Profile Management
-
-Manage user profile information and account-related settings.
-
-![Profile](screenshots/image-10.png)
-
-### 6. Human-in-the-Loop Approval
-
-A controlled execution workflow that introduces human review before sensitive actions are performed.
-
-![Approval Request](screenshots/image-4.png)
-
-![Approval Workflow](screenshots/image-5.png)
-
-![Approval Review](screenshots/image-6.png)
-
-![Approval Confirmation](screenshots/image-7.png)
-
-![Approval Result](screenshots/image-8.png)
+![Approval Result](./image-8.png)
 
 ---
 
