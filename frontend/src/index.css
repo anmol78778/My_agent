@@ -128,3 +128,75 @@
     @apply font-sans;
     }
 }
+
+/* Viral winter snowfall & composer snowball drift animations */
+@keyframes snowball-glide {
+  0%, 100% {
+    transform: translate3d(-50%, 0px, 0);
+  }
+  18% {
+    transform: translate3d(-50%, 0px, 0);
+  }
+  36% {
+    transform: translate3d(calc(-50% + 92px), 1px, 0);
+  }
+  52% {
+    transform: translate3d(calc(-50% + 92px), 1px, 0);
+  }
+  72% {
+    transform: translate3d(calc(-50% - 88px), 0.5px, 0);
+  }
+  86% {
+    transform: translate3d(calc(-50% - 88px), 0.5px, 0);
+  }
+}
+
+@keyframes snowball-spin {
+  0%, 18% {
+    transform: rotate(0deg);
+  }
+  36%, 52% {
+    transform: rotate(360deg);
+  }
+  72%, 86% {
+    transform: rotate(-340deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes frost-shimmer {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.snowball-mover {
+  left: 50%;
+  animation: snowball-glide 16s ease-in-out infinite;
+  will-change: transform;
+}
+
+.snowball-body {
+  animation: snowball-spin 16s ease-in-out infinite;
+  will-change: transform;
+}
+
+.snow-frost-shimmer {
+  animation: frost-shimmer 4.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .snowball-mover,
+  .snowball-body,
+  .snow-frost-shimmer {
+    animation: none;
+  }
+  .snowball-mover {
+    transform: translate3d(-50%, 0, 0);
+  }
+}

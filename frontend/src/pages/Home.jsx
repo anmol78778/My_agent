@@ -13,6 +13,7 @@ import {
   Settings2,
   ShieldAlert,
   ShieldOff,
+  Snowflake,
   SquarePen,
   UserRound,
   Workflow,
@@ -47,6 +48,7 @@ import {
 import { ACTION_TOOL_META } from "@/lib/tools";
 import { ChatMarkdown } from "@/components/ChatMarkdown";
 import { ChatHistorySidebar } from "@/components/ChatHistorySidebar";
+import { ComposerSnowCap, SnowfallOverlay } from "@/components/SnowEffect";
 
 const hideScrollbar =
   "[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
@@ -237,6 +239,28 @@ function Home() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historySearch, setHistorySearch] = useState("");
   const [loadingThread, setLoadingThread] = useState(Boolean(initialConvId));
+
+  // Winter ice/snow ambient animation toggle (persisted, enabled by default)
+  const [snowEnabled, setSnowEnabled] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem("automateai_snow_enabled");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleSnow = () => {
+    setSnowEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("automateai_snow_enabled", String(next));
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  };
 
   const endRef = useRef(null);
   const restoredConvRef = useRef(null);
@@ -615,6 +639,8 @@ function Home() {
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_40%,rgba(0,0,0,0.35)_100%)]"
       />
 
+      <SnowfallOverlay active={snowEnabled} />
+
       <ChatHistorySidebar
         open={historyOpen}
         onClose={() => setHistoryOpen(false)}
@@ -654,6 +680,21 @@ function Home() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={toggleSnow}
+              aria-label={snowEnabled ? "Disable snow effect" : "Enable snow effect"}
+              title={snowEnabled ? "Disable winter snow" : "Enable winter snow"}
+              className={`${iconBtn} ${
+                snowEnabled
+                  ? "border-sky-300/35 bg-sky-400/10 text-sky-200 hover:bg-sky-400/20 hover:text-sky-100"
+                  : ""
+              }`}
+            >
+              <Snowflake size={16} />
+            </Button>
+
             {messages.length > 0 && (
               <Button
                 type="button"
@@ -995,11 +1036,12 @@ function Home() {
               </div>
             </div>
 
-            <div className="z-20 w-full shrink-0 px-3 pb-3 pt-2 sm:px-5 sm:pb-4">
+            <div className="z-20 w-full shrink-0 px-3 pb-3 pt-4 sm:px-5 sm:pb-4">
               <form
                 onSubmit={handleSubmit}
-                className={`mx-auto w-full max-w-2xl rounded-2xl p-3 transition-colors focus-within:border-white/25 ${darkPanel}`}
+                className={`relative mx-auto w-full max-w-2xl rounded-2xl p-3 transition-colors focus-within:border-white/25 ${darkPanel}`}
               >
+                <ComposerSnowCap active={snowEnabled} />
                 {showImageInput && (
                   <div className="mb-2 flex items-center gap-2 rounded-xl border border-white/10 bg-black/25 px-2.5 py-1.5">
                     <Input

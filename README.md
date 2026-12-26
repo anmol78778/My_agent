@@ -30,7 +30,7 @@ Built using the MERN stack, LangChain, LangGraph, and Model Context Protocol (MC
 ![AI Agent Builder](./image.png)
 
 ### AI Chat Interface
-![AI Chat Interface](./image-2.png)
+![AI Chat Interface](image-12.png)
 
 ### Integrations
 ![Integrations](./image-9.png)
