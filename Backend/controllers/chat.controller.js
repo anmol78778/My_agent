@@ -17,6 +17,16 @@ import {
   invalidateUserActivity,
   invalidateUserConversations,
 } from "../config/cache.js";
+import Execution from "../models/execution.model.js";
+import {
+  defaultExecutionTracker,
+  generateExecutionId,
+} from "../services/selfHealing/executionTracker.js";
+import { runWithExecutionContext } from "../services/selfHealing/executionContext.js";
+import {
+  buildGraphResponse,
+  extractLastAiContent,
+} from "../services/selfHealing/workflowResponseUtils.js";
 
 const CONVS_CACHE_TTL_MS = 20_000;
 
@@ -50,46 +60,6 @@ const makePreview = (text) => {
 
 const generateSessionId = () =>
   `s_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
-
-const extractInterruptPayload = (result) => {
-  const interrupts = result?.__interrupt__;
-  if (!Array.isArray(interrupts) || interrupts.length === 0) {
-    return null;
-  }
-  const first = interrupts[0];
-  return first?.value || first;
-};
-
-const extractLastAiContent = (result) => {
-  const messages = result?.messages || [];
-  const last = messages[messages.length - 1];
-  if (!last) return "";
-  if (typeof last.content === "string") return last.content;
-  if (Array.isArray(last.content)) {
-    return last.content
-      .map((part) => (typeof part === "string" ? part : part?.text || ""))
-      .join("")
-      .trim();
-  }
-  return String(last.content || "");
-};
-
-const buildGraphResponse = (result) => {
-  const interruptPayload = extractInterruptPayload(result);
-  if (interruptPayload?.pendingActions?.length) {
-    return {
-      requiresApproval: true,
-      pendingActions: interruptPayload.pendingActions,
-      aiResponse:
-        "I need your approval before executing the following action(s).",
-    };
-  }
-  return {
-    requiresApproval: false,
-    pendingActions: [],
-    aiResponse: extractLastAiContent(result) || "Done.",
-  };
-};
 
 // Extract real completion/failure status from resumed LangGraph ToolMessages
 const extractToolExecutionOutcome = (result) => {
@@ -324,6 +294,7 @@ export const chat = async (req, res) => {
 
 export const agentChat = async (req, res) => {
   const startedAt = Date.now();
+  let executionId = null;
   try {
     const { agent, imageUrl } = req.body;
     const trimmed = String(req.body.message || "").trim();
@@ -354,10 +325,27 @@ export const agentChat = async (req, res) => {
     // Generate userMessageId BEFORE LLM call so _id and createdAt are strictly chronological
     const userMessageId = new mongoose.Types.ObjectId();
     const userCreatedAt = new Date();
+    executionId = generateExecutionId();
+
+    await defaultExecutionTracker.createExecution({
+      executionId,
+      userId: req.user._id,
+      conversationId,
+      agentId: existingAgent._id,
+      agentName: existingAgent.name,
+      workflowName: "agent_chat_workflow",
+      taskSummary: makeTitle(trimmed),
+      sessionId,
+      threadId,
+    });
 
     const graph = await createAgentGraph(existingAgent, req.user._id);
     const config = {
-      configurable: { thread_id: threadId },
+      configurable: {
+        thread_id: threadId,
+        executionId,
+        userId: req.user._id.toString(),
+      },
       recursionLimit: 15,
     };
 
@@ -365,9 +353,9 @@ export const agentChat = async (req, res) => {
       ? `${trimmed}\n\n[Attached Image URL: ${cleanImageUrl}]`
       : trimmed;
 
-    const result = await graph.invoke(
-      { messages: [new HumanMessage(userContent)] },
-      config
+    const result = await runWithExecutionContext(
+      { executionId, userId: req.user._id.toString() },
+      () => graph.invoke({ messages: [new HumanMessage(userContent)] }, config)
     );
 
     const assistantMessageId = new mongoose.Types.ObjectId();
@@ -377,23 +365,66 @@ export const agentChat = async (req, res) => {
     const payload = buildGraphResponse(result);
     const latencyMs = Date.now() - startedAt;
 
-    const persistencePromise = persistChatTurn({
-      conversationId,
-      userId: req.user._id,
-      sessionId,
-      threadId,
-      agent: existingAgent,
-      userMessageId,
-      userCreatedAt,
-      userContent: trimmed,
-      imageUrl: cleanImageUrl,
-      assistantMessageId,
-      assistantCreatedAt,
-      assistantContent: payload.aiResponse,
-      pendingActions: payload.requiresApproval ? payload.pendingActions : null,
-      approvalStatus: payload.requiresApproval ? "pending" : null,
-      latencyMs,
-    });
+    // Finalize or pause execution record based on real verified outcome
+    const completedTools = await defaultExecutionTracker.getCompletedStepNames(executionId);
+    const currentExec = await defaultExecutionTracker.getExecution(executionId);
+
+    const execStatusUpdate = payload.requiresApproval
+      ? defaultExecutionTracker.setExecutionStatus(executionId, {
+          status: "WAITING_FOR_APPROVAL",
+          finalResult: payload.aiResponse,
+          intervention: {
+            required: true,
+            type: "tool_approval",
+            whatFailed: null,
+            whyFailed: "Approval required before executing sensitive write action.",
+            completedSteps: completedTools,
+            requiredAction: "Approve or reject the pending action card in chat.",
+            canRetry: false,
+            pendingActions: payload.pendingActions,
+          },
+          event: {
+            type: "approval_requested",
+            level: "warning",
+            message: `Paused for user approval: ${payload.pendingActions.map((a) => a.name).join(", ")}.`,
+          },
+        })
+      : currentExec?.status === "WAITING_FOR_APPROVAL" || currentExec?.status === "FAILED"
+        ? defaultExecutionTracker.setExecutionStatus(executionId, {
+            status: currentExec.status,
+            finalResult: payload.aiResponse,
+          })
+        : defaultExecutionTracker.setExecutionStatus(executionId, {
+            status: "SUCCESS",
+            finalResult: payload.aiResponse,
+            verified: true,
+            event: {
+              type: "workflow_completed",
+              level: "success",
+              message: `Workflow completed successfully in ${latencyMs}ms.`,
+            },
+          });
+
+    const persistencePromise = Promise.all([
+      execStatusUpdate,
+      persistChatTurn({
+        conversationId,
+        userId: req.user._id,
+        sessionId,
+        threadId,
+        agent: existingAgent,
+        userMessageId,
+        userCreatedAt,
+        userContent: trimmed,
+        imageUrl: cleanImageUrl,
+        assistantMessageId,
+        assistantCreatedAt,
+        assistantContent: payload.aiResponse,
+        pendingActions: payload.requiresApproval ? payload.pendingActions : null,
+        approvalStatus: payload.requiresApproval ? "pending" : null,
+        latencyMs,
+      }),
+    ]);
 
     if (payload.requiresApproval) {
       // Ensure pending approval message & action log exist before user clicks Approve
@@ -408,6 +439,7 @@ export const agentChat = async (req, res) => {
     invalidateUserActivity(req.user._id);
     return res.status(200).json({
       ...payload,
+      executionId,
       conversationId,
       conversationTitle: makeTitle(trimmed),
       sessionId,
@@ -416,6 +448,26 @@ export const agentChat = async (req, res) => {
     });
   } catch (error) {
     console.error("Agent chat controller error:", error.message || error);
+    if (executionId) {
+      defaultExecutionTracker
+        .setExecutionStatus(executionId, {
+          status: "FAILED",
+          errorSummary: {
+            category: "UNKNOWN_ERROR",
+            failedTool: null,
+            message: error?.message || "Agent execution failed",
+            diagnosis: "Unhandled error interrupted workflow execution.",
+            decision: "TERMINATE",
+            timestamp: new Date().toISOString(),
+          },
+          event: {
+            type: "workflow_failed",
+            level: "error",
+            message: `Workflow failed: ${error?.message || "Unknown error"}`,
+          },
+        })
+        .catch(() => {});
+    }
     const formatted = formatChatError(error);
     return res.status(formatted.status).json({ message: formatted.message });
   }
@@ -423,9 +475,17 @@ export const agentChat = async (req, res) => {
 
 export const approveAgentAction = async (req, res) => {
   const startedAt = Date.now();
+  let activeExecutionId = null;
   try {
-    const { agent, approved, reason, sessionId, messageId, conversationId } =
-      req.body;
+    const {
+      agent,
+      approved,
+      reason,
+      sessionId,
+      messageId,
+      conversationId,
+      executionId,
+    } = req.body;
 
     if (!agent) {
       return res.status(400).json({ message: "Agent name is required" });
@@ -451,6 +511,35 @@ export const approveAgentAction = async (req, res) => {
       conversationId && mongoose.isValidObjectId(conversationId)
         ? new mongoose.Types.ObjectId(conversationId)
         : null;
+
+    // Resolve the paused Execution record so recovery timeline stays unified
+    if (executionId) {
+      activeExecutionId = String(executionId).trim();
+    } else if (validConvId) {
+      const pendingExec = await Execution.findOne({
+        conversationId: validConvId,
+        userId: req.user._id,
+        status: "WAITING_FOR_APPROVAL",
+      })
+        .sort({ startedAt: -1 })
+        .select("executionId -_id")
+        .lean();
+      activeExecutionId = pendingExec?.executionId || null;
+    }
+
+    if (activeExecutionId) {
+      await defaultExecutionTracker.setExecutionStatus(activeExecutionId, {
+        status: approved ? "RUNNING" : "CANCELLED",
+        intervention: { required: false, completedSteps: [], pendingActions: [] },
+        event: {
+          type: approved ? "approval_granted" : "approval_rejected",
+          level: approved ? "success" : "warning",
+          message: approved
+            ? "User approved pending action(s). Resuming workflow execution."
+            : `User rejected pending action(s).${reason ? ` Reason: ${reason}` : ""}`,
+        },
+      });
+    }
 
     const decisionStatus = approved ? "approved" : "rejected";
 
@@ -484,17 +573,25 @@ export const approveAgentAction = async (req, res) => {
 
     const graphPromise = createAgentGraph(existingAgent, req.user._id).then(
       (graph) =>
-        graph.invoke(
-          new Command({
-            resume: {
-              approved,
-              ...(reason ? { reason: String(reason).trim() } : {}),
-            },
-          }),
-          {
-            configurable: { thread_id: threadId },
-            recursionLimit: 15,
-          }
+        runWithExecutionContext(
+          { executionId: activeExecutionId, userId: req.user._id.toString() },
+          () =>
+            graph.invoke(
+              new Command({
+                resume: {
+                  approved,
+                  ...(reason ? { reason: String(reason).trim() } : {}),
+                },
+              }),
+              {
+                configurable: {
+                  thread_id: threadId,
+                  executionId: activeExecutionId,
+                  userId: req.user._id.toString(),
+                },
+                recursionLimit: 15,
+              }
+            )
         )
     );
 
@@ -505,11 +602,79 @@ export const approveAgentAction = async (req, res) => {
 
     res.status(200).json({
       ...payload,
+      executionId: activeExecutionId,
       conversationId: validConvId,
       sessionId: cleanSessionId || null,
       messageId: assistantMsgId,
       latencyMs,
     });
+
+    if (activeExecutionId) {
+      const outcome = approved
+        ? extractToolExecutionOutcome(result)
+        : { status: "rejected", reason: reason ? String(reason).trim() : null };
+
+      const completedTools = await defaultExecutionTracker.getCompletedStepNames(
+        activeExecutionId
+      );
+      const latestExec = await defaultExecutionTracker.getExecution(activeExecutionId);
+
+      const finalStatus = payload.requiresApproval
+        ? "WAITING_FOR_APPROVAL"
+        : !approved
+          ? "CANCELLED"
+          : latestExec?.status === "WAITING_FOR_APPROVAL"
+            ? "WAITING_FOR_APPROVAL"
+            : outcome.status === "failed" || latestExec?.status === "FAILED"
+              ? "FAILED"
+              : "SUCCESS";
+
+      defaultExecutionTracker
+        .setExecutionStatus(activeExecutionId, {
+          status: finalStatus,
+          finalResult: payload.aiResponse,
+          verified: finalStatus === "SUCCESS",
+          ...(payload.requiresApproval
+            ? {
+                intervention: {
+                  required: true,
+                  type: "tool_approval",
+                  whatFailed: null,
+                  whyFailed: "Next workflow step requires user approval.",
+                  completedSteps: completedTools,
+                  requiredAction: "Approve or reject the pending action card in chat.",
+                  canRetry: false,
+                  pendingActions: payload.pendingActions,
+                },
+              }
+            : {}),
+          event: {
+            type:
+              finalStatus === "SUCCESS"
+                ? "workflow_completed"
+                : finalStatus === "CANCELLED"
+                  ? "workflow_cancelled"
+                  : finalStatus === "WAITING_FOR_APPROVAL"
+                    ? "approval_requested"
+                    : "workflow_failed",
+            level:
+              finalStatus === "SUCCESS"
+                ? "success"
+                : finalStatus === "FAILED"
+                  ? "error"
+                  : "warning",
+            message:
+              finalStatus === "SUCCESS"
+                ? "Approved action executed and workflow completed successfully."
+                : finalStatus === "CANCELLED"
+                  ? "Workflow cancelled by user decision."
+                  : finalStatus === "WAITING_FOR_APPROVAL"
+                    ? "Paused for next step approval or intervention."
+                    : `Action execution failed: ${outcome.reason || "See tool details"}`,
+          },
+        })
+        .catch(() => {});
+    }
 
     if (validConvId) {
       const outcome = approved
@@ -577,6 +742,26 @@ export const approveAgentAction = async (req, res) => {
     }
   } catch (error) {
     console.error("Approve agent action error:", error.message || error);
+    if (activeExecutionId) {
+      defaultExecutionTracker
+        .setExecutionStatus(activeExecutionId, {
+          status: "FAILED",
+          errorSummary: {
+            category: "UNKNOWN_ERROR",
+            failedTool: null,
+            message: error?.message || "Approval resume failed",
+            diagnosis: "Unexpected error during resumed execution.",
+            decision: "TERMINATE",
+            timestamp: new Date().toISOString(),
+          },
+          event: {
+            type: "workflow_failed",
+            level: "error",
+            message: `Resumed workflow failed: ${error?.message || "Unknown error"}`,
+          },
+        })
+        .catch(() => {});
+    }
     const formatted = formatChatError(error);
     return res.status(formatted.status).json({ message: formatted.message });
   }

@@ -14,6 +14,7 @@ import agentRouter from "./routes/agent.routes.js";
 import chatRouter from "./routes/chat.routes.js";
 import integrationRouter from "./routes/integration.routes.js";
 import activityRouter from "./routes/activity.routes.js";
+import executionRouter from "./routes/execution.routes.js";
 import {
   createRateLimiter,
   gzipCompression,
@@ -86,6 +87,7 @@ app.use("/api/agent", agentRouter);
 app.use("/api/chat", chatLimiter, chatRouter);
 app.use("/api/integrations", integrationRouter);
 app.use("/api/activity", activityRouter);
+app.use("/api/executions", executionRouter);
 
 // Consistent JSON 404 handler for unknown API routes
 app.use((req, res) => {

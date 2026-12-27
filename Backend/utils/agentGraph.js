@@ -32,6 +32,8 @@ import {
   SERVICES,
   TOOL_IDS,
 } from "../config/constants.js";
+import { getExecutionContext } from "../services/selfHealing/executionContext.js";
+import { executeToolWithHealing } from "../services/selfHealing/recoveryEngine.js";
 
 dotenv.config({
   path: fileURLToPath(new URL("../.env", import.meta.url)),
@@ -69,6 +71,28 @@ const normalizeToolOutput = (result) => {
     return textParts.join("\n");
   }
   return JSON.stringify(result);
+};
+
+// Centralized wrapper routing every MCP tool call through the self-healing engine
+// (idempotency guard, timeout, error classification, bounded retries, recovery timeline)
+const runHealedTool = async (toolName, args, userId, invokeFn) => {
+  const ctx = getExecutionContext();
+  const executionId = ctx?.executionId || null;
+  const effectiveUserId = ctx?.userId || userId;
+
+  const result = await executeToolWithHealing({
+    executionId,
+    userId: effectiveUserId,
+    toolName,
+    args: args || {},
+    invokeFn: async () => {
+      const raw = await invokeFn();
+      return normalizeToolOutput(raw);
+    },
+    enableLlmDiagnosis: process.env.SELF_HEAL_LLM_DIAGNOSIS !== "false",
+  });
+
+  return result.output;
 };
 
 // Safe recursive-descent arithmetic evaluator (no eval / Function)
@@ -242,10 +266,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
         schema: z.object({
           query: z.string().trim().min(1).max(500).describe("Search query"),
         }),
-        func: async ({ query }) => {
-          const result = await webSearchMCPTool.invoke({ query });
-          return normalizeToolOutput(result);
-        },
+        func: async ({ query }) =>
+          runHealedTool("web_search", { query }, userId, () =>
+            webSearchMCPTool.invoke({ query })
+          ),
       })
     );
   }
@@ -264,11 +288,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
             query: z.string().trim().max(500).default("in:inbox").describe("Gmail search query"),
             maxResults: z.number().int().min(1).max(25).default(10).describe("Maximum emails to return"),
           }),
-          func: async ({ query, maxResults }) => {
-            const authToken = makeAuthToken(userId);
-            const result = await listEmailsMCPTool.invoke({ authToken, query, maxResults });
-            return normalizeToolOutput(result);
-          },
+          func: async ({ query, maxResults }) =>
+            runHealedTool("list_emails", { query, maxResults }, userId, () =>
+              listEmailsMCPTool.invoke({ authToken: makeAuthToken(userId), query, maxResults })
+            ),
         })
       );
     }
@@ -282,11 +305,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           schema: z.object({
             messageId: z.string().trim().min(1).describe("Gmail message ID"),
           }),
-          func: async ({ messageId }) => {
-            const authToken = makeAuthToken(userId);
-            const result = await readEmailMCPTool.invoke({ authToken, messageId });
-            return normalizeToolOutput(result);
-          },
+          func: async ({ messageId }) =>
+            runHealedTool("read_email", { messageId }, userId, () =>
+              readEmailMCPTool.invoke({ authToken: makeAuthToken(userId), messageId })
+            ),
         })
       );
     }
@@ -309,11 +331,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           threadId: z.string().trim().min(1).optional().describe("Optional Gmail thread ID when replying"),
           inReplyTo: z.string().trim().min(1).optional().describe("Optional Message-ID header when replying"),
         }),
-        func: async (args) => {
-          const authToken = makeAuthToken(userId);
-          const result = await sendEmailMCPTool.invoke({ authToken, ...args });
-          return normalizeToolOutput(result);
-        },
+        func: async (args) =>
+          runHealedTool("send_email", args, userId, () =>
+            sendEmailMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          ),
       })
     );
   }
@@ -336,11 +357,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           query: z.string().trim().max(200).optional().describe("Optional search text"),
           timeZone: z.string().trim().min(1).default(DEFAULT_TIMEZONE).describe("IANA timezone"),
         }),
-        func: async (args) => {
-          const authToken = makeAuthToken(userId);
-          const result = await listEventsMCPTool.invoke({ authToken, ...args });
-          return normalizeToolOutput(result);
-        },
+        func: async (args) =>
+          runHealedTool("list_calendar_events", args, userId, () =>
+            listEventsMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          ),
       })
     );
   }
@@ -367,11 +387,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           timeZone: z.string().trim().min(1).default(DEFAULT_TIMEZONE).describe("IANA timezone"),
           attendees: z.array(z.string().email()).max(20).optional().describe("Attendee email addresses"),
         }),
-        func: async (args) => {
-          const authToken = makeAuthToken(userId);
-          const result = await createEventMCPTool.invoke({ authToken, ...args });
-          return normalizeToolOutput(result);
-        },
+        func: async (args) =>
+          runHealedTool("create_calendar_event", args, userId, () =>
+            createEventMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          ),
       })
     );
   }
@@ -391,11 +410,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           eventId: z.string().trim().min(1).describe("Google Calendar event ID"),
           summary: z.string().trim().max(200).optional().describe("Event title for display on approval card"),
         }),
-        func: async (args) => {
-          const authToken = makeAuthToken(userId);
-          const result = await deleteEventMCPTool.invoke({ authToken, ...args });
-          return normalizeToolOutput(result);
-        },
+        func: async (args) =>
+          runHealedTool("delete_calendar_event", args, userId, () =>
+            deleteEventMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          ),
       })
     );
   }
@@ -422,11 +440,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
             folderId: z.string().trim().max(120).optional().describe("Optional parent folder ID"),
             maxResults: z.number().int().min(1).max(25).default(10).describe("Maximum files to return"),
           }),
-          func: async (args) => {
-            const authToken = makeAuthToken(userId);
-            const result = await listDriveMCPTool.invoke({ authToken, ...args });
-            return normalizeToolOutput(result);
-          },
+          func: async (args) =>
+            runHealedTool("list_drive_files", args, userId, () =>
+              listDriveMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+            ),
         })
       );
     }
@@ -440,11 +457,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           schema: z.object({
             fileId: z.string().trim().min(1).describe("Google Drive file ID"),
           }),
-          func: async ({ fileId }) => {
-            const authToken = makeAuthToken(userId);
-            const result = await readDriveMCPTool.invoke({ authToken, fileId });
-            return normalizeToolOutput(result);
-          },
+          func: async ({ fileId }) =>
+            runHealedTool("read_drive_file", { fileId }, userId, () =>
+              readDriveMCPTool.invoke({ authToken: makeAuthToken(userId), fileId })
+            ),
         })
       );
     }
@@ -477,11 +493,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           content: z.string().max(50000).optional().describe("Optional initial text content"),
           folderId: z.string().trim().min(1).optional().describe("Optional parent folder ID"),
         }),
-        func: async (args) => {
-          const authToken = makeAuthToken(userId);
-          const result = await createDriveMCPTool.invoke({ authToken, ...args });
-          return normalizeToolOutput(result);
-        },
+        func: async (args) =>
+          runHealedTool("create_drive_file", args, userId, () =>
+            createDriveMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          ),
       })
     );
   }
@@ -501,11 +516,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           fileId: z.string().trim().min(1).describe("Google Drive file ID"),
           name: z.string().trim().max(200).optional().describe("File name for display on approval card"),
         }),
-        func: async (args) => {
-          const authToken = makeAuthToken(userId);
-          const result = await deleteDriveMCPTool.invoke({ authToken, ...args });
-          return normalizeToolOutput(result);
-        },
+        func: async (args) =>
+          runHealedTool("delete_drive_file", args, userId, () =>
+            deleteDriveMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          ),
       })
     );
   }
@@ -527,11 +541,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           description:
             "Get profile details and statistics (followers, following, post count, bio) of the user's connected Instagram Business/Creator account.",
           schema: z.object({}),
-          func: async () => {
-            const authToken = makeAuthToken(userId);
-            const result = await igProfileMCPTool.invoke({ authToken });
-            return normalizeToolOutput(result);
-          },
+          func: async () =>
+            runHealedTool("get_instagram_profile", {}, userId, () =>
+              igProfileMCPTool.invoke({ authToken: makeAuthToken(userId) })
+            ),
         })
       );
     }
@@ -544,11 +557,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           schema: z.object({
             limit: z.number().int().min(1).max(25).default(10).describe("Number of posts to fetch"),
           }),
-          func: async ({ limit }) => {
-            const authToken = makeAuthToken(userId);
-            const result = await igMediaMCPTool.invoke({ authToken, limit });
-            return normalizeToolOutput(result);
-          },
+          func: async ({ limit }) =>
+            runHealedTool("list_instagram_media", { limit }, userId, () =>
+              igMediaMCPTool.invoke({ authToken: makeAuthToken(userId), limit })
+            ),
         })
       );
     }
@@ -569,11 +581,10 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           imageUrl: z.string().url().describe("Publicly accessible HTTPS URL of the image"),
           caption: z.string().trim().max(2200).optional().describe("Instagram post caption"),
         }),
-        func: async (args) => {
-          const authToken = makeAuthToken(userId);
-          const result = await publishIgMCPTool.invoke({ authToken, ...args });
-          return normalizeToolOutput(result);
-        },
+        func: async (args) =>
+          runHealedTool("publish_instagram_image", args, userId, () =>
+            publishIgMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          ),
       })
     );
   }

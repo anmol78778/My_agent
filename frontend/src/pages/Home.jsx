@@ -5,6 +5,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  HeartPulse,
   History,
   ImagePlus,
   LogOut,
@@ -770,6 +771,20 @@ function Home() {
                   }
                 >
                   <Activity size={16} /> Activity & Logs
+                </DropdownMenuItem>
+
+                <DropdownMenuSeparator className={menuSeparator} />
+
+                <DropdownMenuItem
+                  className={menuItem}
+                  render={
+                    <Link
+                      to="/executions"
+                      className="flex items-center gap-2.5 py-2.5"
+                    />
+                  }
+                >
+                  <HeartPulse size={16} /> Executions & Healing
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

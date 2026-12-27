@@ -18,6 +18,7 @@ export const chat = async (message, sessionId, conversationId) => {
   delCachedByPrefix(CONV_LIST_PREFIX);
   if (data?.conversationId) delCached(`${CONV_MSG_PREFIX}${data.conversationId}`);
   delCachedByPrefix("activity:");
+  delCachedByPrefix("executions:");
   return data;
 };
 
@@ -38,6 +39,7 @@ export const agentChat = async (
   delCachedByPrefix(CONV_LIST_PREFIX);
   if (data?.conversationId) delCached(`${CONV_MSG_PREFIX}${data.conversationId}`);
   delCachedByPrefix("activity:");
+  delCachedByPrefix("executions:");
   return data;
 };
 
@@ -48,6 +50,7 @@ export const approveAgentAction = async ({
   sessionId,
   conversationId,
   messageId,
+  executionId,
 }) => {
   const { data } = await api.post("/api/chat/agent/approve", {
     agent,
@@ -56,10 +59,12 @@ export const approveAgentAction = async ({
     ...(sessionId ? { sessionId } : {}),
     ...(conversationId ? { conversationId } : {}),
     ...(messageId ? { messageId } : {}),
+    ...(executionId ? { executionId } : {}),
   });
   delCachedByPrefix(CONV_LIST_PREFIX);
   if (conversationId) delCached(`${CONV_MSG_PREFIX}${conversationId}`);
   delCachedByPrefix("activity:");
+  delCachedByPrefix("executions:");
   return data;
 };
 

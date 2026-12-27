@@ -8,6 +8,7 @@ import {
   Clock,
   ExternalLink,
   Gauge,
+  HeartPulse,
   MessageSquare,
   RefreshCcw,
   Search,
@@ -373,6 +374,14 @@ function Activity() {
                   </button>
                 ))}
               </div>
+
+              <Link
+                to="/executions"
+                className="flex h-9 items-center gap-1.5 rounded-xl border border-violet-400/25 bg-violet-500/10 px-3 text-xs font-medium text-violet-200 transition hover:bg-violet-500/20"
+              >
+                <HeartPulse size={13} />
+                Executions
+              </Link>
 
               <Button
                 type="button"

@@ -433,6 +433,7 @@ export const CACHE_KEYS = {
   liveConnections: (userId) => `live_conn:${userId}`,
   activityPrefix: (userId) => `activity:${userId}:`,
   conversationsPrefix: (userId) => `convs:${userId}:`,
+  executionsPrefix: (userId) => `execs:${userId}:`,
 };
 
 export const invalidateUserIntegrations = (userId) => {
@@ -450,6 +451,12 @@ export const invalidateUserConversations = (userId) => {
 export const invalidateUserActivity = (userId) => {
   appCache
     .delByPrefix(CACHE_KEYS.activityPrefix(String(userId)))
+    .catch(() => {});
+};
+
+export const invalidateUserExecutions = (userId) => {
+  appCache
+    .delByPrefix(CACHE_KEYS.executionsPrefix(String(userId)))
     .catch(() => {});
 };
 
