@@ -1,10 +1,56 @@
 import mongoose from "mongoose";
 
+const sourceItemSchema = new mongoose.Schema(
+  {
+    type: {
+      type: String,
+      enum: ["email", "file", "event", "web", "instagram"],
+      required: true,
+    },
+    toolName: { type: String, trim: true, default: "" },
+    label: { type: String, trim: true, default: "" },
+    detail: { type: String, trim: true, default: "" },
+    url: { type: String, trim: true, default: null },
+  },
+  { _id: false }
+);
+
+const warningFlagSchema = new mongoose.Schema(
+  {
+    key: { type: String, required: true, trim: true },
+    code: { type: String, required: true, trim: true },
+    severity: {
+      type: String,
+      enum: ["warning", "info", "unverified"],
+      default: "warning",
+    },
+    title: { type: String, required: true, trim: true },
+    message: { type: String, trim: true, default: "" },
+    unverified: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
+
 const pendingActionSchema = new mongoose.Schema(
   {
     id: { type: String, trim: true },
     name: { type: String, required: true, trim: true },
+    // Backward-compatible args (reflects original args before approval, final args after)
     args: { type: mongoose.Schema.Types.Mixed, default: {} },
+    originalArgs: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    finalArgs: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    reason: { type: String, trim: true, default: null },
+    sources: { type: [sourceItemSchema], default: undefined },
+    flags: { type: [warningFlagSchema], default: undefined },
+    displayMeta: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    edited: { type: Boolean, default: false },
+    editedFields: { type: [String], default: undefined },
+    status: {
+      type: String,
+      enum: ["pending", "processing", "approved", "rejected", null],
+      default: "pending",
+    },
+    resolvedAt: { type: Date, default: null },
   },
   { _id: false }
 );
@@ -48,7 +94,7 @@ const messageSchema = new mongoose.Schema(
     },
     approvalStatus: {
       type: String,
-      enum: ["pending", "approved", "rejected", null],
+      enum: ["pending", "processing", "approved", "rejected", "partial", null],
       default: null,
     },
     isError: {

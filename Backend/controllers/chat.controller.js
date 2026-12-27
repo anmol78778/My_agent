@@ -27,6 +27,22 @@ import {
   buildGraphResponse,
   extractLastAiContent,
 } from "../services/selfHealing/workflowResponseUtils.js";
+import { claimAndValidateApproval } from "../services/approvalService.js";
+
+const mongoApprovalMessageStore = {
+  async findByIdAndUser(messageId, userId) {
+    if (!messageId || !mongoose.isValidObjectId(messageId)) return null;
+    return Message.findOne({ _id: messageId, userId }).lean();
+  },
+  async atomicClaimPending(messageId, userId) {
+    if (!messageId || !mongoose.isValidObjectId(messageId)) return null;
+    return Message.findOneAndUpdate(
+      { _id: messageId, userId, approvalStatus: "pending" },
+      { $set: { approvalStatus: "processing" } },
+      { new: true }
+    ).lean();
+  },
+};
 
 const CONVS_CACHE_TTL_MS = 20_000;
 
@@ -211,8 +227,15 @@ const persistChatTurn = async ({
           agentName: agent?.name || "",
           conversationId,
           action: action.name,
+          actionId: action.id || null,
           status: "pending_approval",
-          details: action.args || {},
+          details: action.originalArgs || action.args || {},
+          originalDetails: action.originalArgs || action.args || {},
+          agentReason: action.reason || null,
+          sources: Array.isArray(action.sources) ? action.sources : undefined,
+          flags: Array.isArray(action.flags) ? action.flags : undefined,
+          edited: false,
+          editedFields: [],
         }))
       )
     );
@@ -354,7 +377,12 @@ export const agentChat = async (req, res) => {
       : trimmed;
 
     const result = await runWithExecutionContext(
-      { executionId, userId: req.user._id.toString() },
+      {
+        executionId,
+        userId: req.user._id.toString(),
+        userEmail: req.user.email || "",
+        threadId,
+      },
       () => graph.invoke({ messages: [new HumanMessage(userContent)] }, config)
     );
 
@@ -476,6 +504,7 @@ export const agentChat = async (req, res) => {
 export const approveAgentAction = async (req, res) => {
   const startedAt = Date.now();
   let activeExecutionId = null;
+  let claimedMessageId = null;
   try {
     const {
       agent,
@@ -485,15 +514,19 @@ export const approveAgentAction = async (req, res) => {
       messageId,
       conversationId,
       executionId,
+      actionId,
+      editedFields,
+      confirmedFlagKeys,
+      actions,
     } = req.body;
 
     if (!agent) {
       return res.status(400).json({ message: "Agent name is required" });
     }
-    if (typeof approved !== "boolean") {
+    if (!Array.isArray(actions) && typeof approved !== "boolean") {
       return res
         .status(400)
-        .json({ message: "Approval decision (boolean) is required" });
+        .json({ message: "Approval decision (boolean or actions array) is required" });
     }
 
     const existingAgent = await findUserAgentCached(req.user._id, agent);
@@ -512,6 +545,34 @@ export const approveAgentAction = async (req, res) => {
         ? new mongoose.Types.ObjectId(conversationId)
         : null;
 
+    // Validate ownership, edited fields (Zod + date + SSRF), recompute warning flags,
+    // and atomically claim pending -> processing so double approvals can NEVER execute twice
+    const claim = await claimAndValidateApproval({
+      messageId,
+      userId: req.user._id,
+      userEmail: req.user.email || "",
+      body: { approved, reason, actionId, editedFields, confirmedFlagKeys, actions },
+      messageStore: mongoApprovalMessageStore,
+    });
+
+    if (!claim.ok) {
+      return res.status(claim.status).json({
+        success: false,
+        code: claim.code,
+        message: claim.message,
+        ...(claim.actionId ? { actionId: claim.actionId } : {}),
+        ...(claim.fieldErrors ? { fieldErrors: claim.fieldErrors } : {}),
+        ...(claim.flags ? { flags: claim.flags } : {}),
+        ...(claim.newFlags ? { newFlags: claim.newFlags } : {}),
+        ...(claim.flagsByAction ? { flagsByAction: claim.flagsByAction } : {}),
+        ...(claim.editedArgs ? { editedArgs: claim.editedArgs } : {}),
+      });
+    }
+
+    claimedMessageId = messageId;
+    const anyApproved = claim.approvedCount > 0;
+    const now = new Date();
+
     // Resolve the paused Execution record so recovery timeline stays unified
     if (executionId) {
       activeExecutionId = String(executionId).trim();
@@ -527,59 +588,99 @@ export const approveAgentAction = async (req, res) => {
       activeExecutionId = pendingExec?.executionId || null;
     }
 
+    const editedSummary = claim.resolvedActions
+      .filter((a) => a.edited)
+      .map((a) => `${a.name} (edited: ${a.editedFields.join(", ")})`);
+
     if (activeExecutionId) {
       await defaultExecutionTracker.setExecutionStatus(activeExecutionId, {
-        status: approved ? "RUNNING" : "CANCELLED",
+        status: anyApproved ? "RUNNING" : "CANCELLED",
         intervention: { required: false, completedSteps: [], pendingActions: [] },
         event: {
-          type: approved ? "approval_granted" : "approval_rejected",
-          level: approved ? "success" : "warning",
-          message: approved
-            ? "User approved pending action(s). Resuming workflow execution."
+          type: anyApproved ? "approval_granted" : "approval_rejected",
+          level: anyApproved ? "success" : "warning",
+          message: anyApproved
+            ? `User approved ${claim.approvedCount} action(s)${
+                claim.rejectedCount > 0 ? `, rejected ${claim.rejectedCount}` : ""
+              }${editedSummary.length ? ` — ${editedSummary.join("; ")}` : ""}. Resuming workflow.`
             : `User rejected pending action(s).${reason ? ` Reason: ${reason}` : ""}`,
         },
       });
     }
 
-    const decisionStatus = approved ? "approved" : "rejected";
+    // Persist resolved per-action args/flags/edit audit info right as we resume
+    const updatedPendingActions = claim.resolvedActions.map((a) => ({
+      id: a.id,
+      name: a.name,
+      args: a.finalArgs,
+      originalArgs: a.originalArgs,
+      finalArgs: a.finalArgs,
+      reason: a.reason || null,
+      sources: a.sources || [],
+      flags: a.flags || [],
+      displayMeta: a.displayMeta,
+      edited: Boolean(a.edited),
+      editedFields: a.editedFields || [],
+      status: a.status,
+      resolvedAt: now,
+    }));
 
-    // Update DB status in parallel with graph resume
     const statusUpdates = [];
     if (messageId && mongoose.isValidObjectId(messageId)) {
       statusUpdates.push(
         Message.updateOne(
           { _id: messageId, userId: req.user._id },
-          { $set: { approvalStatus: decisionStatus } }
-        )
-      );
-    }
-    if (validConvId) {
-      statusUpdates.push(
-        ActionLog.updateMany(
-          {
-            conversationId: validConvId,
-            userId: req.user._id,
-            status: "pending_approval",
-          },
           {
             $set: {
-              status: decisionStatus,
-              ...(reason ? { reason: String(reason).trim() } : {}),
+              approvalStatus: claim.aggregateStatus,
+              pendingActions: updatedPendingActions,
             },
           }
         )
       );
     }
 
+    if (validConvId) {
+      for (const a of claim.resolvedActions) {
+        const logFilter = {
+          conversationId: validConvId,
+          userId: req.user._id,
+          status: "pending_approval",
+          action: a.name,
+          ...(a.id ? { $or: [{ actionId: a.id }, { actionId: null }] } : {}),
+        };
+        statusUpdates.push(
+          ActionLog.updateOne(logFilter, {
+            $set: {
+              status: a.status === "approved" ? "approved" : "rejected",
+              details: a.finalArgs,
+              originalDetails: a.originalArgs,
+              finalDetails: a.finalArgs,
+              edited: Boolean(a.edited),
+              editedFields: a.editedFields || [],
+              flags: a.flags || [],
+              ...(a.rejectReason ? { reason: a.rejectReason } : reason ? { reason: String(reason).trim() } : {}),
+            },
+          })
+        );
+      }
+    }
+
     const graphPromise = createAgentGraph(existingAgent, req.user._id).then(
       (graph) =>
         runWithExecutionContext(
-          { executionId: activeExecutionId, userId: req.user._id.toString() },
+          {
+            executionId: activeExecutionId,
+            userId: req.user._id.toString(),
+            userEmail: req.user.email || "",
+            threadId,
+          },
           () =>
             graph.invoke(
               new Command({
                 resume: {
-                  approved,
+                  approved: anyApproved,
+                  decisions: claim.decisionsForGraph,
                   ...(reason ? { reason: String(reason).trim() } : {}),
                 },
               }),
@@ -602,6 +703,8 @@ export const approveAgentAction = async (req, res) => {
 
     res.status(200).json({
       ...payload,
+      approvalStatus: claim.aggregateStatus,
+      resolvedActions: updatedPendingActions,
       executionId: activeExecutionId,
       conversationId: validConvId,
       sessionId: cleanSessionId || null,
@@ -610,7 +713,7 @@ export const approveAgentAction = async (req, res) => {
     });
 
     if (activeExecutionId) {
-      const outcome = approved
+      const outcome = anyApproved
         ? extractToolExecutionOutcome(result)
         : { status: "rejected", reason: reason ? String(reason).trim() : null };
 
@@ -621,7 +724,7 @@ export const approveAgentAction = async (req, res) => {
 
       const finalStatus = payload.requiresApproval
         ? "WAITING_FOR_APPROVAL"
-        : !approved
+        : !anyApproved
           ? "CANCELLED"
           : latestExec?.status === "WAITING_FOR_APPROVAL"
             ? "WAITING_FOR_APPROVAL"
@@ -677,7 +780,7 @@ export const approveAgentAction = async (req, res) => {
     }
 
     if (validConvId) {
-      const outcome = approved
+      const outcome = anyApproved
         ? extractToolExecutionOutcome(result)
         : { status: "rejected", reason: reason ? String(reason).trim() : null };
 
@@ -686,7 +789,7 @@ export const approveAgentAction = async (req, res) => {
           {
             conversationId: validConvId,
             userId: req.user._id,
-            status: { $in: ["pending_approval", "approved"] },
+            status: "approved",
           },
           {
             $set: {
@@ -730,8 +833,15 @@ export const approveAgentAction = async (req, res) => {
               agentName: existingAgent.name,
               conversationId: validConvId,
               action: action.name,
+              actionId: action.id || null,
               status: "pending_approval",
-              details: action.args || {},
+              details: action.originalArgs || action.args || {},
+              originalDetails: action.originalArgs || action.args || {},
+              agentReason: action.reason || null,
+              sources: Array.isArray(action.sources) ? action.sources : undefined,
+              flags: Array.isArray(action.flags) ? action.flags : undefined,
+              edited: false,
+              editedFields: [],
             }))
           )
         );
@@ -742,6 +852,13 @@ export const approveAgentAction = async (req, res) => {
     }
   } catch (error) {
     console.error("Approve agent action error:", error.message || error);
+    // Roll back processing lock if resume crashed before completing
+    if (claimedMessageId && mongoose.isValidObjectId(claimedMessageId)) {
+      Message.updateOne(
+        { _id: claimedMessageId, userId: req.user._id, approvalStatus: "processing" },
+        { $set: { approvalStatus: "pending" } }
+      ).catch(() => {});
+    }
     if (activeExecutionId) {
       defaultExecutionTracker
         .setExecutionStatus(activeExecutionId, {

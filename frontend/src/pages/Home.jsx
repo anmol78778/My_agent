@@ -12,7 +12,6 @@ import {
   Plus,
   RefreshCcw,
   Settings2,
-  ShieldAlert,
   ShieldOff,
   Snowflake,
   SquarePen,
@@ -46,10 +45,10 @@ import {
   getConversations,
   renameConversation,
 } from "@/features/chat";
-import { ACTION_TOOL_META } from "@/lib/tools";
 import { ChatMarkdown } from "@/components/ChatMarkdown";
 import { ChatHistorySidebar } from "@/components/ChatHistorySidebar";
 import { ComposerSnowCap, SnowfallOverlay } from "@/components/SnowEffect";
+import { ApprovalCard } from "@/components/ApprovalCard";
 
 const hideScrollbar =
   "[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
@@ -72,151 +71,6 @@ const whiteBtn =
 
 const createSessionId = () =>
   `s_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
-function ApprovalActionDetails({ action }) {
-  const args = action?.args || {};
-  const meta = ACTION_TOOL_META[action?.name] || {
-    title: action?.name || "Tool Action",
-    subtitle: "Agent Action",
-    accent: "text-violet-300 border-violet-400/20 bg-violet-500/10",
-  };
-
-  return (
-    <div className="rounded-xl border border-white/10 bg-black/25 p-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-white">{meta.title}</span>
-        <span
-          className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${meta.accent}`}
-        >
-          {meta.subtitle}
-        </span>
-      </div>
-
-      <div className="mt-2.5 space-y-1.5 text-xs text-zinc-300">
-        {action?.name === "send_email" && (
-          <>
-            <p>
-              <span className="text-zinc-500">To:</span> {args.to}
-            </p>
-            {args.cc && (
-              <p>
-                <span className="text-zinc-500">CC:</span> {args.cc}
-              </p>
-            )}
-            <p>
-              <span className="text-zinc-500">Subject:</span> {args.subject}
-            </p>
-            <p className="mt-1 whitespace-pre-wrap rounded-lg border border-white/5 bg-white/[0.03] p-2 text-zinc-200">
-              {args.body}
-            </p>
-          </>
-        )}
-
-        {action?.name === "create_calendar_event" && (
-          <>
-            <p>
-              <span className="text-zinc-500">Title:</span> {args.summary}
-            </p>
-            <p>
-              <span className="text-zinc-500">Start:</span> {args.startDateTime}
-            </p>
-            <p>
-              <span className="text-zinc-500">End:</span> {args.endDateTime}
-            </p>
-            {args.location && (
-              <p>
-                <span className="text-zinc-500">Location:</span> {args.location}
-              </p>
-            )}
-            {Array.isArray(args.attendees) && args.attendees.length > 0 && (
-              <p>
-                <span className="text-zinc-500">Attendees:</span>{" "}
-                {args.attendees.join(", ")}
-              </p>
-            )}
-            {args.description && (
-              <p className="whitespace-pre-wrap text-zinc-400">
-                {args.description}
-              </p>
-            )}
-          </>
-        )}
-
-        {action?.name === "delete_calendar_event" && (
-          <>
-            <p>
-              <span className="text-zinc-500">Event:</span>{" "}
-              {args.summary || args.eventId}
-            </p>
-            <p className="font-mono text-[11px] text-zinc-500">
-              ID: {args.eventId}
-            </p>
-          </>
-        )}
-
-        {action?.name === "create_drive_file" && (
-          <>
-            <p>
-              <span className="text-zinc-500">Name:</span> {args.name}
-            </p>
-            <p>
-              <span className="text-zinc-500">Type:</span>{" "}
-              {args.mimeType || "application/vnd.google-apps.document"}
-            </p>
-            {args.folderId && (
-              <p className="font-mono text-[11px] text-zinc-500">
-                Folder ID: {args.folderId}
-              </p>
-            )}
-            {args.content && (
-              <p className="mt-1 max-h-32 overflow-y-auto whitespace-pre-wrap rounded-lg border border-white/5 bg-white/[0.03] p-2 text-zinc-200">
-                {args.content}
-              </p>
-            )}
-          </>
-        )}
-
-        {action?.name === "delete_drive_file" && (
-          <>
-            <p>
-              <span className="text-zinc-500">File:</span>{" "}
-              {args.name || args.fileId}
-            </p>
-            <p className="font-mono text-[11px] text-zinc-500">
-              ID: {args.fileId}
-            </p>
-            <p className="text-[11px] text-zinc-400">
-              Moves the file to Trash (recoverable in Google Drive).
-            </p>
-          </>
-        )}
-
-        {action?.name === "publish_instagram_image" && (
-          <>
-            {args.imageUrl && (
-              <img
-                src={args.imageUrl}
-                alt="Instagram preview"
-                className="max-h-48 w-full rounded-lg border border-white/10 object-cover"
-              />
-            )}
-            {args.caption && (
-              <p className="whitespace-pre-wrap text-zinc-200">
-                <span className="text-zinc-500">Caption:</span> {args.caption}
-              </p>
-            )}
-          </>
-        )}
-
-        {!ACTION_TOOL_META[action?.name] && (
-          <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-zinc-300">
-            {JSON.stringify(args, null, 2)}
-          </pre>
-        )}
-      </div>
-    </div>
-  );
-}
 
 function Home() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -370,9 +224,13 @@ function Home() {
               ? m.pendingActions
               : null,
           approvalResolved:
-            m.approvalStatus === "approved" || m.approvalStatus === "rejected",
+            m.approvalStatus === "approved" ||
+            m.approvalStatus === "rejected" ||
+            m.approvalStatus === "partial",
           approvalDecision:
-            m.approvalStatus === "approved" || m.approvalStatus === "rejected"
+            m.approvalStatus === "approved" ||
+            m.approvalStatus === "rejected" ||
+            m.approvalStatus === "partial"
               ? m.approvalStatus
               : null,
           isError: Boolean(m.isError),
@@ -532,6 +390,7 @@ function Home() {
         ...prev,
         {
           id: res?.messageId || undefined,
+          executionId: res?.executionId || undefined,
           role: "assistant",
           content: res?.aiResponse || "Done.",
           pendingActions: res?.requiresApproval ? res.pendingActions : null,
@@ -568,41 +427,49 @@ function Home() {
     }
   };
 
-  const handleApprovalDecision = async (msgIndex, agentName, messageId, approved) => {
-    if (approvalBusy) return;
+  const handleApprovalDecision = async (msgIndex, msg, decisionPayload) => {
+    if (approvalBusy) return { error: true, message: "Approval already in progress." };
     setApprovalBusy(true);
-
-    setMessages((prev) =>
-      prev.map((m, i) =>
-        i === msgIndex
-          ? {
-              ...m,
-              approvalResolved: true,
-              approvalDecision: approved ? "approved" : "rejected",
-            }
-          : m
-      )
-    );
 
     try {
       const res = await approveAgentAction({
-        agent: agentName || selectedAgent,
-        approved,
+        agent: msg.agentName || selectedAgent,
+        approved: decisionPayload.approved,
+        actions: decisionPayload.actions,
+        actionId: decisionPayload.actionId,
+        editedFields: decisionPayload.editedFields,
+        confirmedFlagKeys: decisionPayload.confirmedFlagKeys,
         sessionId,
         conversationId: activeConversationId || undefined,
-        messageId,
+        messageId: msg.id,
+        executionId: msg.executionId || undefined,
       });
 
+      const resolvedStatus =
+        res?.approvalStatus || (decisionPayload.approved ? "approved" : "rejected");
+
       setMessages((prev) => [
-        ...prev,
+        ...prev.map((m, i) =>
+          i === msgIndex
+            ? {
+                ...m,
+                approvalResolved: true,
+                approvalDecision: resolvedStatus,
+                pendingActions: Array.isArray(res?.resolvedActions)
+                  ? res.resolvedActions
+                  : m.pendingActions,
+              }
+            : m
+        ),
         {
           id: res?.messageId || undefined,
+          executionId: res?.executionId || msg.executionId || undefined,
           role: "assistant",
           content:
             res?.aiResponse ||
-            (approved ? "Action completed." : "Action cancelled."),
+            (decisionPayload.approved ? "Action completed." : "Action cancelled."),
           pendingActions: res?.requiresApproval ? res.pendingActions : null,
-          agentName: agentName || selectedAgent,
+          agentName: msg.agentName || selectedAgent,
           approvalResolved: false,
         },
       ]);
@@ -610,24 +477,37 @@ function Home() {
       if (activeConversationId) {
         upsertConversationInList({
           _id: activeConversationId,
-          agentName: agentName || selectedAgent || "",
+          agentName: msg.agentName || selectedAgent || "",
           sessionId,
           lastMessagePreview: (res?.aiResponse || "").slice(0, 140),
           deltaCount: 1,
         });
       }
+
+      return { ok: true };
     } catch (error) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content:
-            error?.response?.data?.message ||
-            error?.message ||
-            "Failed to process approval.",
-          isError: true,
-        },
-      ]);
+      const errData = error?.response?.data;
+      if (errData?.code === "NEW_WARNING_FLAGS" || errData?.code === "VALIDATION_ERROR") {
+        // Keep card open & editable so user can fix fields or re-confirm new warnings
+        return {
+          error: true,
+          code: errData.code,
+          message: errData.message,
+          actionId: errData.actionId,
+          fieldErrors: errData.fieldErrors,
+          flags: errData.flags,
+          newFlags: errData.newFlags,
+          flagsByAction: errData.flagsByAction,
+        };
+      }
+      return {
+        error: true,
+        code: errData?.code,
+        message:
+          errData?.message ||
+          error?.message ||
+          "Failed to process approval.",
+      };
     } finally {
       setApprovalBusy(false);
     }
@@ -963,74 +843,15 @@ function Home() {
 
                         {Array.isArray(msg.pendingActions) &&
                           msg.pendingActions.length > 0 && (
-                            <div className="mt-4 space-y-3 rounded-2xl border border-amber-400/20 bg-amber-500/[0.06] p-4">
-                              <div className="flex items-center gap-2 text-xs font-medium text-amber-200">
-                                <ShieldAlert size={15} />
-                                <span>Approval Required</span>
-                              </div>
-
-                              <div className="space-y-2.5">
-                                {msg.pendingActions.map((action, idx) => (
-                                  <ApprovalActionDetails
-                                    key={action.id || idx}
-                                    action={action}
-                                  />
-                                ))}
-                              </div>
-
-                              {msg.approvalResolved ? (
-                                <p className="text-xs text-zinc-400">
-                                  Status:{" "}
-                                  <span
-                                    className={
-                                      msg.approvalDecision === "approved"
-                                        ? "text-emerald-300"
-                                        : "text-red-300"
-                                    }
-                                  >
-                                    {msg.approvalDecision === "approved"
-                                      ? "Approved"
-                                      : "Cancelled"}
-                                  </span>
-                                </p>
-                              ) : (
-                                <div className="flex items-center gap-2 pt-1">
-                                  <Button
-                                    type="button"
-                                    disabled={approvalBusy}
-                                    onClick={() =>
-                                      handleApprovalDecision(
-                                        index,
-                                        msg.agentName,
-                                        msg.id,
-                                        true
-                                      )
-                                    }
-                                    className="h-9 flex-1 gap-1.5 rounded-xl bg-emerald-500 text-xs font-medium text-white hover:bg-emerald-400"
-                                  >
-                                    <Check size={14} />
-                                    Approve & Execute
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    disabled={approvalBusy}
-                                    onClick={() =>
-                                      handleApprovalDecision(
-                                        index,
-                                        msg.agentName,
-                                        msg.id,
-                                        false
-                                      )
-                                    }
-                                    className="h-9 gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-4 text-xs text-zinc-300 hover:bg-red-500/15 hover:text-red-200"
-                                  >
-                                    <X size={14} />
-                                    Reject
-                                  </Button>
-                                </div>
-                              )}
-                            </div>
+                            <ApprovalCard
+                              pendingActions={msg.pendingActions}
+                              approvalResolved={Boolean(msg.approvalResolved)}
+                              approvalDecision={msg.approvalDecision}
+                              busy={approvalBusy}
+                              onSubmitDecision={(decisionPayload) =>
+                                handleApprovalDecision(index, msg, decisionPayload)
+                              }
+                            />
                           )}
                       </div>
                     </div>

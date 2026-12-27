@@ -20,6 +20,7 @@ import {
   MCP_JWT_ISSUER,
   SERVICES,
 } from "../config/constants.js";
+import { validatePublicHttpsUrl } from "../config/approvalValidation.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -304,35 +305,6 @@ const extractEmailContent = (payload) => {
 
   const text = plainText || stripHtml(htmlText);
   return { text: text.trim(), attachments };
-};
-
-// Helper: Check if a URL is a safe public HTTPS URL (for Instagram media)
-const validatePublicHttpsUrl = (rawUrl) => {
-  let parsed;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error("Invalid image URL provided.");
-  }
-  if (parsed.protocol !== "https:") {
-    throw new Error(
-      "Instagram requires a publicly accessible HTTPS image URL."
-    );
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === "localhost" ||
-    host === "127.0.0.1" ||
-    host.endsWith(".local") ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-  ) {
-    throw new Error(
-      "Instagram cannot fetch images from localhost or private network addresses. Provide a public HTTPS image URL."
-    );
-  }
-  return parsed.toString();
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

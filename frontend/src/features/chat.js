@@ -51,15 +51,25 @@ export const approveAgentAction = async ({
   conversationId,
   messageId,
   executionId,
+  actionId,
+  editedFields,
+  confirmedFlagKeys,
+  actions,
 }) => {
   const { data } = await api.post("/api/chat/agent/approve", {
     agent,
-    approved,
+    ...(typeof approved === "boolean" ? { approved } : {}),
     ...(reason ? { reason } : {}),
     ...(sessionId ? { sessionId } : {}),
     ...(conversationId ? { conversationId } : {}),
     ...(messageId ? { messageId } : {}),
     ...(executionId ? { executionId } : {}),
+    ...(actionId ? { actionId } : {}),
+    ...(editedFields ? { editedFields } : {}),
+    ...(Array.isArray(confirmedFlagKeys) && confirmedFlagKeys.length > 0
+      ? { confirmedFlagKeys }
+      : {}),
+    ...(Array.isArray(actions) ? { actions } : {}),
   });
   delCachedByPrefix(CONV_LIST_PREFIX);
   if (conversationId) delCached(`${CONV_MSG_PREFIX}${conversationId}`);

@@ -6,7 +6,6 @@ import {
   START,
   StateGraph,
 } from "@langchain/langgraph";
-import { ToolNode } from "@langchain/langgraph/prebuilt";
 import { getSharedCheckpointer } from "../config/mongoClient.js";
 import {
   AIMessage,
@@ -34,6 +33,8 @@ import {
 } from "../config/constants.js";
 import { getExecutionContext } from "../services/selfHealing/executionContext.js";
 import { executeToolWithHealing } from "../services/selfHealing/recoveryEngine.js";
+import { stripMetaFields } from "../config/approvalValidation.js";
+import { inspectPendingActionsOnce } from "../services/approvalInspector.js";
 
 dotenv.config({
   path: fileURLToPath(new URL("../.env", import.meta.url)),
@@ -79,14 +80,16 @@ const runHealedTool = async (toolName, args, userId, invokeFn) => {
   const ctx = getExecutionContext();
   const executionId = ctx?.executionId || null;
   const effectiveUserId = ctx?.userId || userId;
+  // Never pass non-MCP metadata (e.g. agent's approval card 'reason') to MCP tools
+  const cleanArgs = stripMetaFields(args || {});
 
   const result = await executeToolWithHealing({
     executionId,
     userId: effectiveUserId,
     toolName,
-    args: args || {},
+    args: cleanArgs,
     invokeFn: async () => {
-      const raw = await invokeFn();
+      const raw = await invokeFn(cleanArgs);
       return normalizeToolOutput(raw);
     },
     enableLlmDiagnosis: process.env.SELF_HEAL_LLM_DIAGNOSIS !== "false",
@@ -330,10 +333,11 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           bcc: z.string().email().optional().describe("Optional BCC email address"),
           threadId: z.string().trim().min(1).optional().describe("Optional Gmail thread ID when replying"),
           inReplyTo: z.string().trim().min(1).optional().describe("Optional Message-ID header when replying"),
+          reason: z.string().trim().max(400).optional().describe("1-2 sentence explanation for the user approval card (not sent to Gmail)"),
         }),
         func: async (args) =>
-          runHealedTool("send_email", args, userId, () =>
-            sendEmailMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          runHealedTool("send_email", args, userId, (cleanArgs) =>
+            sendEmailMCPTool.invoke({ authToken: makeAuthToken(userId), ...cleanArgs })
           ),
       })
     );
@@ -386,10 +390,11 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
           endDateTime: z.string().datetime({ offset: true }).describe("ISO 8601 end datetime with offset"),
           timeZone: z.string().trim().min(1).default(DEFAULT_TIMEZONE).describe("IANA timezone"),
           attendees: z.array(z.string().email()).max(20).optional().describe("Attendee email addresses"),
+          reason: z.string().trim().max(400).optional().describe("1-2 sentence explanation for the user approval card (not sent to Calendar)"),
         }),
         func: async (args) =>
-          runHealedTool("create_calendar_event", args, userId, () =>
-            createEventMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          runHealedTool("create_calendar_event", args, userId, (cleanArgs) =>
+            createEventMCPTool.invoke({ authToken: makeAuthToken(userId), ...cleanArgs })
           ),
       })
     );
@@ -409,10 +414,11 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
         schema: z.object({
           eventId: z.string().trim().min(1).describe("Google Calendar event ID"),
           summary: z.string().trim().max(200).optional().describe("Event title for display on approval card"),
+          reason: z.string().trim().max(400).optional().describe("1-2 sentence explanation for the user approval card (not sent to Calendar)"),
         }),
         func: async (args) =>
-          runHealedTool("delete_calendar_event", args, userId, () =>
-            deleteEventMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          runHealedTool("delete_calendar_event", args, userId, (cleanArgs) =>
+            deleteEventMCPTool.invoke({ authToken: makeAuthToken(userId), ...cleanArgs })
           ),
       })
     );
@@ -492,10 +498,11 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
             .describe("MIME type"),
           content: z.string().max(50000).optional().describe("Optional initial text content"),
           folderId: z.string().trim().min(1).optional().describe("Optional parent folder ID"),
+          reason: z.string().trim().max(400).optional().describe("1-2 sentence explanation for the user approval card (not sent to Drive)"),
         }),
         func: async (args) =>
-          runHealedTool("create_drive_file", args, userId, () =>
-            createDriveMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          runHealedTool("create_drive_file", args, userId, (cleanArgs) =>
+            createDriveMCPTool.invoke({ authToken: makeAuthToken(userId), ...cleanArgs })
           ),
       })
     );
@@ -515,10 +522,11 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
         schema: z.object({
           fileId: z.string().trim().min(1).describe("Google Drive file ID"),
           name: z.string().trim().max(200).optional().describe("File name for display on approval card"),
+          reason: z.string().trim().max(400).optional().describe("1-2 sentence explanation for the user approval card (not sent to Drive)"),
         }),
         func: async (args) =>
-          runHealedTool("delete_drive_file", args, userId, () =>
-            deleteDriveMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          runHealedTool("delete_drive_file", args, userId, (cleanArgs) =>
+            deleteDriveMCPTool.invoke({ authToken: makeAuthToken(userId), ...cleanArgs })
           ),
       })
     );
@@ -580,10 +588,11 @@ const buildAgentTools = (mcpTools, enabledToolIds, userId) => {
         schema: z.object({
           imageUrl: z.string().url().describe("Publicly accessible HTTPS URL of the image"),
           caption: z.string().trim().max(2200).optional().describe("Instagram post caption"),
+          reason: z.string().trim().max(400).optional().describe("1-2 sentence explanation for the user approval card (not sent to Instagram)"),
         }),
         func: async (args) =>
-          runHealedTool("publish_instagram_image", args, userId, () =>
-            publishIgMCPTool.invoke({ authToken: makeAuthToken(userId), ...args })
+          runHealedTool("publish_instagram_image", args, userId, (cleanArgs) =>
+            publishIgMCPTool.invoke({ authToken: makeAuthToken(userId), ...cleanArgs })
           ),
       })
     );
@@ -707,9 +716,11 @@ GENERAL RULES:
 - If the user asks for an action whose tool is in DISABLED TOOLS, clearly tell them which tool name to enable on "${agent?.name || "this agent"}" via **My Agents → Edit** (do NOT just say you lack the capability).
 
 APPROVAL WORKFLOW:
-- Sending emails (send_email), creating calendar events (create_calendar_event), deleting calendar events (delete_calendar_event), and publishing Instagram images (publish_instagram_image) are automatically paused by the application for user approval via an approval card.
+- Sending emails (send_email), creating calendar events (create_calendar_event), deleting calendar events (delete_calendar_event), creating Drive files (create_drive_file), trashing Drive files (delete_drive_file), and publishing Instagram images (publish_instagram_image) are automatically paused by the application for user approval via an approval card.
+- Always include a concise 1-2 sentence 'reason' argument explaining why you are proposing the action (shown only on the user's approval card, never sent to the external service).
 - Do NOT ask the user to say "yes/confirm" in chat before calling those tools — call the tool directly once you have all required parameters so the approval card appears.
 - If a tool call is cancelled/rejected by the user, acknowledge the cancellation politely and do not retry unless asked.
+- If the user edited the arguments on the approval card before approving, use the updated arguments shown in the tool call history.
 
 GMAIL GUIDELINES:
 - Use list_emails to search emails ('in:inbox', 'is:unread', 'from:...', 'subject:...').
@@ -743,46 +754,172 @@ INSTAGRAM GUIDELINES:
     return { messages: [response] };
   };
 
-  const toolNode = finalTools.length > 0 ? new ToolNode(finalTools) : null;
+  const toolMap = new Map(finalTools.map((tool) => [tool.name, tool]));
+
+  // Custom tool execution node that skips tool_calls already answered (e.g., rejected
+  // actions in a multi-action approval turn) and executes exact approved args
+  const executeToolsNode = async (state) => {
+    const messages = state.messages || [];
+    let aiIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?._getType?.() === "ai" && messages[i]?.tool_calls?.length) {
+        aiIdx = i;
+        break;
+      }
+    }
+    if (aiIdx === -1) return { messages: [] };
+
+    const aiMessage = messages[aiIdx];
+    const resolvedIds = new Set(
+      messages
+        .slice(aiIdx + 1)
+        .filter((m) => m?._getType?.() === "tool" && m.tool_call_id)
+        .map((m) => m.tool_call_id)
+    );
+
+    const pendingToRun = (aiMessage.tool_calls || []).filter(
+      (call) => !resolvedIds.has(call.id)
+    );
+
+    const outputs = await Promise.all(
+      pendingToRun.map(async (call) => {
+        const tool = toolMap.get(call.name);
+        if (!tool) {
+          return new ToolMessage({
+            tool_call_id: call.id,
+            name: call.name,
+            content: JSON.stringify({
+              success: false,
+              error: `Tool '${call.name}' is not enabled on this agent.`,
+            }),
+          });
+        }
+        try {
+          const cleanArgs = stripMetaFields(call.args || {});
+          const raw = await tool.invoke(cleanArgs);
+          return new ToolMessage({
+            tool_call_id: call.id,
+            name: call.name,
+            content: normalizeToolOutput(raw),
+          });
+        } catch (err) {
+          return new ToolMessage({
+            tool_call_id: call.id,
+            name: call.name,
+            content: JSON.stringify({
+              success: false,
+              error: err?.message || "Tool execution failed",
+            }),
+          });
+        }
+      })
+    );
+
+    return { messages: outputs };
+  };
+
+  const toolNode = finalTools.length > 0 ? executeToolsNode : null;
 
   const actionApprovalNode = async (state) => {
     const messages = state.messages || [];
     const lastMessage = messages[messages.length - 1];
-    const pendingCalls = (lastMessage?.tool_calls || []).map((call) => ({
-      id: call.id,
-      name: call.name,
-      args: call.args,
-    }));
+    const toolCalls = lastMessage?.tool_calls || [];
+    const ctx = getExecutionContext();
+
+    // Memoized by thread + tool call IDs so LangGraph re-running this node on
+    // Command({ resume }) never repeats Gmail/Calendar/Drive read checks
+    const idsKey = toolCalls.map((c) => c.id || c.name).join(",");
+    const cacheKey = `${ctx?.threadId || userId}:${idsKey}`;
+
+    const pendingActions = await inspectPendingActionsOnce({
+      cacheKey,
+      userId: ctx?.userId || userId,
+      userEmail: ctx?.userEmail || "",
+      toolCalls,
+      messages,
+    });
 
     const decision = interrupt({
       type: "tool_approval",
-      pendingActions: pendingCalls,
+      pendingActions,
     });
 
-    if (decision?.approved) {
-      return new Command({ goto: "tools" });
+    // Support both multi-action decisions map and legacy single-action payload
+    const decisionsMap =
+      decision?.decisions && typeof decision.decisions === "object"
+        ? decision.decisions
+        : null;
+
+    const updatedToolCalls = [];
+    const cancellationMessages = [];
+    let approvedCount = 0;
+
+    for (const call of toolCalls) {
+      const itemDecision = decisionsMap
+        ? decisionsMap[call.id]
+        : decision;
+
+      const isApproved = Boolean(itemDecision?.approved);
+      const baseArgs = stripMetaFields(call.args || {});
+      const effectiveArgs =
+        isApproved && itemDecision?.finalArgs && typeof itemDecision.finalArgs === "object"
+          ? stripMetaFields(itemDecision.finalArgs)
+          : baseArgs;
+
+      // Preserve exact tool_call_id so LLM history & ToolMessages stay consistent
+      updatedToolCalls.push({
+        id: call.id,
+        name: call.name,
+        args: effectiveArgs,
+        type: call.type || "tool_call",
+      });
+
+      if (isApproved) {
+        approvedCount += 1;
+      } else {
+        const reasonText = itemDecision?.reason
+          ? `Reason: ${itemDecision.reason}`
+          : decision?.reason
+            ? `Reason: ${decision.reason}`
+            : "The user declined this action.";
+
+        cancellationMessages.push(
+          new ToolMessage({
+            tool_call_id: call.id,
+            name: call.name,
+            content: JSON.stringify({
+              success: false,
+              cancelled: true,
+              message: `Action '${call.name}' was cancelled by the user. ${reasonText}`,
+            }),
+          })
+        );
+      }
     }
 
-    const reason = decision?.reason
-      ? `Reason: ${decision.reason}`
-      : "The user declined this action.";
+    // Replace AIMessage in place (same id!) so conversation history reflects edited args
+    const updatedAiMessage = new AIMessage({
+      id: lastMessage.id,
+      content: lastMessage.content || "",
+      tool_calls: updatedToolCalls,
+      additional_kwargs: lastMessage.additional_kwargs || {},
+      response_metadata: lastMessage.response_metadata || {},
+    });
 
-    const cancellationMessages = (lastMessage?.tool_calls || []).map(
-      (call) =>
-        new ToolMessage({
-          tool_call_id: call.id,
-          name: call.name,
-          content: JSON.stringify({
-            success: false,
-            cancelled: true,
-            message: `Action '${call.name}' was cancelled by the user. ${reason}`,
-          }),
-        })
-    );
+    if (approvedCount > 0) {
+      return new Command({
+        goto: "tools",
+        update: {
+          messages: [updatedAiMessage, ...cancellationMessages],
+        },
+      });
+    }
 
     return new Command({
       goto: "chatNode",
-      update: { messages: cancellationMessages },
+      update: {
+        messages: [updatedAiMessage, ...cancellationMessages],
+      },
     });
   };
 
