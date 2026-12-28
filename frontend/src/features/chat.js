@@ -1,4 +1,4 @@
-import api from "@/api";
+import api, { notifyUnauthorized, refreshAuthSession } from "@/api";
 import {
   delCached,
   delCachedByPrefix,
@@ -6,8 +6,144 @@ import {
   setCached,
 } from "@/lib/cache";
 
+const API_BASE_URL = (import.meta.env.VITE_SERVER_URL || "http://localhost:8000").replace(
+  /\/+$/,
+  ""
+);
+
 const CONV_LIST_PREFIX = "convs:list:";
 const CONV_MSG_PREFIX = "convs:msg:";
+
+// Parse SSE stream frames safely across arbitrary TCP/ReadableStream chunk boundaries
+const consumeSseStream = async (response, onEvent) => {
+  if (!response.body) {
+    throw new Error("Streaming response body is unavailable.");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  const dispatchFrame = (rawFrame) => {
+    const lines = rawFrame.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines = [];
+
+    for (const line of lines) {
+      if (!line || line.startsWith(":")) continue; // skip keepalive comments
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join("\n");
+    let parsed = rawData;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      // Leave plain text payload as-is
+    }
+    onEvent?.(eventName, parsed);
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let sepIndex;
+    while ((sepIndex = buffer.search(/\r?\n\r?\n/)) !== -1) {
+      const match = buffer.match(/\r?\n\r?\n/);
+      const sepLen = match ? match[0].length : 2;
+      const frame = buffer.slice(0, sepIndex);
+      buffer = buffer.slice(sepIndex + sepLen);
+      if (frame.trim()) {
+        dispatchFrame(frame);
+      }
+    }
+  }
+
+  // Flush remaining bytes if stream closed cleanly without trailing blank line
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    dispatchFrame(buffer);
+  }
+};
+
+const openSsePost = async ({ path, payload, onEvent, signal }) => {
+  const url = `${API_BASE_URL}${path}`;
+
+  const doFetch = () =>
+    fetch(url, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+  let response = await doFetch();
+
+  // Transparent single-flight 401 refresh & retry before stream begins
+  if (response.status === 401) {
+    try {
+      await refreshAuthSession();
+      response = await doFetch();
+    } catch (refreshError) {
+      notifyUnauthorized();
+      throw refreshError;
+    }
+  }
+
+  if (!response.ok) {
+    let errMsg = `Request failed (${response.status})`;
+    try {
+      const errJson = await response.json();
+      if (errJson?.message) errMsg = errJson.message;
+    } catch {
+      // Ignore JSON parse fallback
+    }
+    const err = new Error(errMsg);
+    err.status = response.status;
+    throw err;
+  }
+
+  const wrappedOnEvent = (event, data) => {
+    if (event === "done" || event === "approval_required") {
+      delCachedByPrefix(CONV_LIST_PREFIX);
+      if (data?.conversationId) {
+        delCached(`${CONV_MSG_PREFIX}${data.conversationId}`);
+      }
+      delCachedByPrefix("activity:");
+      delCachedByPrefix("executions:");
+    }
+    onEvent?.(event, data);
+  };
+
+  await consumeSseStream(response, wrappedOnEvent);
+};
+
+export const streamChat = ({ payload, onEvent, signal }) =>
+  openSsePost({
+    path: "/api/chat/stream",
+    payload,
+    onEvent,
+    signal,
+  });
+
+export const streamAgentChat = ({ payload, onEvent, signal }) =>
+  openSsePost({
+    path: "/api/chat/agent/stream",
+    payload,
+    onEvent,
+    signal,
+  });
 
 export const chat = async (message, sessionId, conversationId) => {
   const { data } = await api.post("/api/chat", {

@@ -55,6 +55,17 @@ const pendingActionSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const toolStepSchema = new mongoose.Schema(
+  {
+    callId: { type: String, trim: true, default: "" },
+    name: { type: String, trim: true, required: true },
+    label: { type: String, trim: true, default: "" },
+    ok: { type: Boolean, default: true },
+    durationMs: { type: Number, default: 0, min: 0 },
+  },
+  { _id: false }
+);
+
 const messageSchema = new mongoose.Schema(
   {
     conversationId: {
@@ -104,6 +115,14 @@ const messageSchema = new mongoose.Schema(
     latencyMs: {
       type: Number,
       default: null,
+    },
+    ttftMs: {
+      type: Number,
+      default: null,
+    },
+    toolSteps: {
+      type: [toolStepSchema],
+      default: undefined,
     },
   },
   { timestamps: true }

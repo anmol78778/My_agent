@@ -480,6 +480,9 @@ function Activity() {
               <p className="mt-1 text-[11px] text-zinc-500">
                 p50 {formatLatency(kpis.p50LatencyMs)} · p95{" "}
                 {formatLatency(kpis.p95LatencyMs)}
+                {kpis.avgTtftMs > 0
+                  ? ` · TTFT ${formatLatency(kpis.avgTtftMs)}`
+                  : ""}
               </p>
             </div>
           </div>

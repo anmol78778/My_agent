@@ -14,6 +14,7 @@ import {
   Settings2,
   ShieldOff,
   Snowflake,
+  Square,
   SquarePen,
   UserRound,
   Workflow,
@@ -37,18 +38,19 @@ import { logout, logoutAllDevices } from "@/features/auth";
 import { setUserData } from "@/redux/userSlice";
 import { setSelectedAgent } from "@/redux/agentSlice";
 import {
-  agentChat,
   approveAgentAction,
-  chat,
   deleteConversation,
   getConversationMessages,
   getConversations,
   renameConversation,
+  streamAgentChat,
+  streamChat,
 } from "@/features/chat";
 import { ChatMarkdown } from "@/components/ChatMarkdown";
 import { ChatHistorySidebar } from "@/components/ChatHistorySidebar";
 import { ComposerSnowCap, SnowfallOverlay } from "@/components/SnowEffect";
 import { ApprovalCard } from "@/components/ApprovalCard";
+import { ToolTimeline } from "@/components/ToolTimeline";
 
 const hideScrollbar =
   "[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
@@ -119,6 +121,13 @@ function Home() {
 
   const endRef = useRef(null);
   const restoredConvRef = useRef(null);
+  const abortControllerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const { userData } = useSelector((state) => state.user);
   const { agents, selectedAgent } = useSelector((state) => state.agent);
@@ -234,6 +243,8 @@ function Home() {
               ? m.approvalStatus
               : null,
           isError: Boolean(m.isError),
+          ttftMs: m.ttftMs || null,
+          toolSteps: Array.isArray(m.toolSteps) ? m.toolSteps : [],
         }));
 
         const resolvedId = data?.conversation?._id || convId;
@@ -338,10 +349,21 @@ function Home() {
     }
   };
 
+  const handleStopGenerating = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  };
+
   const sendMessage = async () => {
     const trimmed = message.trim();
     const attachedUrl = imageUrl.trim();
     if (!trimmed || sending) return;
+
+    const tempAssistantId = `stream_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     setMessages((prev) => [
       ...prev,
@@ -350,67 +372,202 @@ function Home() {
         content: trimmed,
         ...(attachedUrl ? { imageUrl: attachedUrl } : {}),
       },
+      {
+        id: tempAssistantId,
+        role: "assistant",
+        content: "",
+        agentName: selectedAgent || null,
+        pendingActions: null,
+        approvalResolved: false,
+        streaming: true,
+        toolSteps: [],
+        ttftMs: null,
+        fallbackInfo: null,
+      },
     ]);
     setMessage("");
     setImageUrl("");
     setShowImageInput(false);
     setSending(true);
 
-    try {
-      const res = selectedAgent
-        ? await agentChat(
-            trimmed,
-            selectedAgent,
-            attachedUrl || undefined,
-            sessionId,
-            activeConversationId || undefined
-          )
-        : await chat(trimmed, sessionId, activeConversationId || undefined);
+    let activeConvId = activeConversationId;
+    let activeTitle = trimmed.slice(0, 60);
+    let activeSessId = sessionId;
+    let streamedText = "";
 
-      if (res?.conversationId) {
-        restoredConvRef.current = res.conversationId;
-        setActiveConversationId(res.conversationId);
-        if (searchParams.get("c") !== res.conversationId) {
-          setSearchParams({ c: res.conversationId }, { replace: true });
+    const patchAssistant = (updater) => {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === tempAssistantId ? updater(m) : m))
+      );
+    };
+
+    const handleSseEvent = (event, data) => {
+      if (event === "meta") {
+        if (data?.conversationId) {
+          activeConvId = data.conversationId;
+          restoredConvRef.current = data.conversationId;
+          setActiveConversationId(data.conversationId);
+          if (searchParams.get("c") !== data.conversationId) {
+            setSearchParams({ c: data.conversationId }, { replace: true });
+          }
         }
-        upsertConversationInList({
-          _id: res.conversationId,
-          title: res.conversationTitle || trimmed.slice(0, 60),
-          agentName: selectedAgent || "",
-          sessionId: res.sessionId || sessionId,
-          lastMessagePreview: (res?.aiResponse || trimmed).slice(0, 140),
-          deltaCount: 2,
+        if (data?.conversationTitle) activeTitle = data.conversationTitle;
+        if (data?.sessionId) {
+          activeSessId = data.sessionId;
+          setSessionId(data.sessionId);
+        }
+        patchAssistant((m) => ({
+          ...m,
+          serverId: data?.messageId || m.serverId,
+          executionId: data?.executionId || m.executionId,
+        }));
+      } else if (event === "token") {
+        const chunk = data?.text || "";
+        if (chunk) {
+          streamedText += chunk;
+          patchAssistant((m) => ({
+            ...m,
+            content: `${m.content}${chunk}`,
+          }));
+        }
+      } else if (event === "tool_start") {
+        patchAssistant((m) => ({
+          ...m,
+          toolSteps: [
+            ...(m.toolSteps || []),
+            {
+              callId: data?.callId,
+              name: data?.name,
+              label: data?.label || data?.name,
+              status: "running",
+              ok: true,
+              durationMs: 0,
+            },
+          ],
+        }));
+      } else if (event === "tool_end") {
+        patchAssistant((m) => ({
+          ...m,
+          toolSteps: (m.toolSteps || []).map((step) =>
+            step.callId === data?.callId
+              ? {
+                  ...step,
+                  status: "done",
+                  ok: Boolean(data?.ok),
+                  durationMs: Number(data?.durationMs) || 0,
+                }
+              : step
+          ),
+        }));
+      } else if (event === "fallback") {
+        patchAssistant((m) => ({
+          ...m,
+          fallbackInfo: { from: data?.from, to: data?.to },
+        }));
+      } else if (event === "approval_required") {
+        const promptText =
+          "I need your approval before executing the following action(s).";
+        patchAssistant((m) => ({
+          ...m,
+          id: data?.messageId || m.id,
+          executionId: data?.executionId || m.executionId,
+          content: promptText,
+          pendingActions: Array.isArray(data?.pendingActions)
+            ? data.pendingActions
+            : null,
+          approvalResolved: false,
+          streaming: false,
+          ttftMs: data?.ttftMs ?? m.ttftMs,
+          toolSteps: Array.isArray(data?.toolSteps) ? data.toolSteps : m.toolSteps,
+        }));
+        if (data?.conversationId || activeConvId) {
+          upsertConversationInList({
+            _id: data?.conversationId || activeConvId,
+            title: data?.conversationTitle || activeTitle,
+            agentName: selectedAgent || "",
+            sessionId: data?.sessionId || activeSessId,
+            lastMessagePreview: promptText,
+            deltaCount: 2,
+          });
+        }
+      } else if (event === "done") {
+        patchAssistant((m) => ({
+          ...m,
+          id: data?.messageId || m.id,
+          executionId: data?.executionId || m.executionId,
+          content: m.content || "Done.",
+          streaming: false,
+          ttftMs: data?.ttftMs ?? m.ttftMs,
+          toolSteps: Array.isArray(data?.toolSteps) ? data.toolSteps : m.toolSteps,
+        }));
+        if (data?.conversationId || activeConvId) {
+          upsertConversationInList({
+            _id: data?.conversationId || activeConvId,
+            title: data?.conversationTitle || activeTitle,
+            agentName: selectedAgent || "",
+            sessionId: data?.sessionId || activeSessId,
+            lastMessagePreview: (streamedText || trimmed).slice(0, 140),
+            deltaCount: 2,
+          });
+        }
+      } else if (event === "error") {
+        patchAssistant((m) => ({
+          ...m,
+          content: data?.message || "Something went wrong. Please try again.",
+          isError: true,
+          streaming: false,
+        }));
+      }
+    };
+
+    try {
+      const payload = selectedAgent
+        ? {
+            message: trimmed,
+            agent: selectedAgent,
+            ...(attachedUrl ? { imageUrl: attachedUrl } : {}),
+            sessionId,
+            ...(activeConversationId ? { conversationId: activeConversationId } : {}),
+          }
+        : {
+            message: trimmed,
+            sessionId,
+            ...(activeConversationId ? { conversationId: activeConversationId } : {}),
+          };
+
+      if (selectedAgent) {
+        await streamAgentChat({
+          payload,
+          onEvent: handleSseEvent,
+          signal: controller.signal,
+        });
+      } else {
+        await streamChat({
+          payload,
+          onEvent: handleSseEvent,
+          signal: controller.signal,
         });
       }
-      if (res?.sessionId) {
-        setSessionId(res.sessionId);
-      }
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: res?.messageId || undefined,
-          executionId: res?.executionId || undefined,
-          role: "assistant",
-          content: res?.aiResponse || "Done.",
-          pendingActions: res?.requiresApproval ? res.pendingActions : null,
-          agentName: selectedAgent || null,
-          approvalResolved: false,
-        },
-      ]);
     } catch (error) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
+      if (error?.name === "AbortError") {
+        patchAssistant((m) => ({
+          ...m,
+          content: m.content ? `${m.content}\n\n_(Stopped)_` : "_(Generation stopped)_",
+          streaming: false,
+        }));
+      } else {
+        patchAssistant((m) => ({
+          ...m,
           content:
-            error?.response?.data?.message ||
-            error?.message ||
-            "Something went wrong. Please try again.",
+            error?.message || "Something went wrong. Please try again.",
           isError: true,
-        },
-      ]);
+          streaming: false,
+        }));
+      }
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setSending(false);
     }
   };
@@ -836,7 +993,22 @@ function Home() {
                           />
                         )}
                         {msg.role === "assistant" && !msg.isError ? (
-                          <ChatMarkdown content={msg.content} />
+                          <>
+                            <ToolTimeline
+                              steps={msg.toolSteps}
+                              streaming={Boolean(msg.streaming)}
+                              ttftMs={msg.ttftMs}
+                              fallbackInfo={msg.fallbackInfo}
+                            />
+                            {msg.content ? (
+                              <ChatMarkdown content={msg.content} />
+                            ) : msg.streaming ? (
+                              <span className="inline-flex items-center gap-2 text-xs text-zinc-400">
+                                <RefreshCcw size={13} className="animate-spin" />
+                                Thinking...
+                              </span>
+                            ) : null}
+                          </>
                         ) : (
                           <p className="whitespace-pre-wrap">{msg.content}</p>
                         )}
@@ -857,14 +1029,12 @@ function Home() {
                     </div>
                   ))}
 
-                {(sending || approvalBusy) && (
+                {approvalBusy && (
                   <div className="flex items-center gap-3 text-xs text-zinc-400">
                     <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-white text-zinc-900">
                       <RefreshCcw size={14} className="animate-spin" />
                     </div>
-                    <span>
-                      {approvalBusy ? "Executing action..." : "Thinking..."}
-                    </span>
+                    <span>Executing action...</span>
                   </div>
                 )}
 
@@ -1018,15 +1188,28 @@ function Home() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <Button
-                      type="submit"
-                      size="icon"
-                      disabled={sending || !message.trim()}
-                      aria-label="Send message"
-                      className={`size-8 shrink-0 ${whiteBtn} disabled:bg-white/10 disabled:text-zinc-500`}
-                    >
-                      <ArrowUpIcon size={16} />
-                    </Button>
+                    {sending ? (
+                      <Button
+                        type="button"
+                        size="icon"
+                        onClick={handleStopGenerating}
+                        aria-label="Stop generating"
+                        title="Stop generating"
+                        className="size-8 shrink-0 rounded-xl border border-red-400/30 bg-red-500/20 text-red-200 hover:bg-red-500/30 hover:text-white"
+                      >
+                        <Square size={12} className="fill-current" />
+                      </Button>
+                    ) : (
+                      <Button
+                        type="submit"
+                        size="icon"
+                        disabled={!message.trim()}
+                        aria-label="Send message"
+                        className={`size-8 shrink-0 ${whiteBtn} disabled:bg-white/10 disabled:text-zinc-500`}
+                      >
+                        <ArrowUpIcon size={16} />
+                      </Button>
+                    )}
                   </div>
                 </div>
               </form>

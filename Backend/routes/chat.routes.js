@@ -2,8 +2,10 @@ import express from "express";
 import protect from "../middleware/protect.js";
 import {
   agentChat,
+  agentChatStream,
   approveAgentAction,
   chat,
+  chatStream,
   deleteConversation,
   getActionLogs,
   getConversationMessages,
@@ -14,7 +16,9 @@ import {
 const chatRouter = express.Router();
 
 chatRouter.post("/", protect, chat);
+chatRouter.post("/stream", protect, chatStream);
 chatRouter.post("/agent", protect, agentChat);
+chatRouter.post("/agent/stream", protect, agentChatStream);
 chatRouter.post("/agent/approve", protect, approveAgentAction);
 
 chatRouter.get("/conversations", protect, getConversations);

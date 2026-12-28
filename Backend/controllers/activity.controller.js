@@ -68,6 +68,7 @@ export const getActivitySummary = async (req, res) => {
       conversationCount,
       messageCount,
       latencyRows,
+      ttftRows,
       dailyMessageRows,
       dailyActionRows,
       actionStatusRows,
@@ -92,6 +93,19 @@ export const getActivitySummary = async (req, res) => {
         createdAt: { $gte: since },
       })
         .select("latencyMs -_id")
+        .sort({ createdAt: -1 })
+        .limit(500)
+        .read("secondaryPreferred")
+        .lean(),
+
+      // Fetch recent Time To First Token (TTFT) samples from streamed responses
+      Message.find({
+        userId,
+        role: "assistant",
+        ttftMs: { $gt: 0 },
+        createdAt: { $gte: since },
+      })
+        .select("ttftMs -_id")
         .sort({ createdAt: -1 })
         .limit(500)
         .read("secondaryPreferred")
@@ -221,6 +235,13 @@ export const getActivitySummary = async (req, res) => {
     const p50LatencyMs = computePercentile(latencies, 50);
     const p95LatencyMs = computePercentile(latencies, 95);
 
+    const ttftValues = ttftRows
+      .map((r) => Number(r.ttftMs))
+      .filter((v) => Number.isFinite(v) && v > 0);
+    const avgTtftMs = ttftValues.length
+      ? Math.round(ttftValues.reduce((sum, v) => sum + v, 0) / ttftValues.length)
+      : 0;
+
     // Status counts & rates
     const statusCounts = {
       pending_approval: 0,
@@ -322,6 +343,8 @@ export const getActivitySummary = async (req, res) => {
         p50LatencyMs,
         p95LatencyMs,
         latencySamples: latencies.length,
+        avgTtftMs,
+        ttftSamples: ttftValues.length,
       },
       dailyStats: [...dailyMap.values()],
       actionBreakdown,

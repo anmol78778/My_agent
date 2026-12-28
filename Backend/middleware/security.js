@@ -39,13 +39,21 @@ export const requestLogger = (req, res, next) => {
 // Zero-dependency gzip compression for JSON/text responses >= 1 KB
 export const gzipCompression = (req, res, next) => {
   const acceptEncoding = String(req.headers["accept-encoding"] || "");
-  if (!acceptEncoding.includes("gzip") || req.method === "HEAD") {
+  if (
+    !acceptEncoding.includes("gzip") ||
+    req.method === "HEAD" ||
+    req.path.endsWith("/stream") ||
+    String(res.getHeader("Content-Type") || "").includes("text/event-stream")
+  ) {
     return next();
   }
 
   const originalJson = res.json.bind(res);
   res.json = (body) => {
-    if (res.headersSent) {
+    if (
+      res.headersSent ||
+      String(res.getHeader("Content-Type") || "").includes("text/event-stream")
+    ) {
       return originalJson(body);
     }
 

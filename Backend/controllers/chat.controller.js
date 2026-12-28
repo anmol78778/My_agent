@@ -10,7 +10,9 @@ import Message from "../models/message.model.js";
 import ActionLog from "../models/actionLog.model.js";
 import { createAgentGraph } from "../utils/agentGraph.js";
 import { deleteThreadCheckpoints } from "../config/mongoClient.js";
-import { formatChatError } from "../config/llm.js";
+import { formatChatError, getGroqModelList } from "../config/llm.js";
+import { initSse, sendSseEvent, startHeartbeat } from "../utils/sse.js";
+import { inspectToolResultPayload } from "../services/selfHealing/errorClassifier.js";
 import {
   appCache,
   CACHE_KEYS,
@@ -149,6 +151,8 @@ const persistChatTurn = async ({
   pendingActions = null,
   approvalStatus = null,
   latencyMs = null,
+  ttftMs = null,
+  toolSteps = null,
 }) => {
   const now = assistantCreatedAt || new Date();
   const userTime = userCreatedAt || new Date(now.getTime() - 1);
@@ -210,6 +214,10 @@ const persistChatTurn = async ({
           pendingActions: pendingActions?.length ? pendingActions : undefined,
           approvalStatus,
           latencyMs,
+          ...(ttftMs !== null && ttftMs !== undefined ? { ttftMs } : {}),
+          ...(Array.isArray(toolSteps) && toolSteps.length > 0
+            ? { toolSteps }
+            : {}),
           createdAt: now,
           updatedAt: now,
         },
@@ -976,7 +984,7 @@ export const getConversationMessages = async (req, res) => {
         .lean(),
       Message.find({ conversationId, userId })
         .select(
-          "_id role content imageUrl agentName pendingActions approvalStatus isError latencyMs createdAt"
+          "_id role content imageUrl agentName pendingActions approvalStatus isError latencyMs ttftMs toolSteps createdAt"
         )
         .sort({ createdAt: 1, _id: 1 })
         .limit(200)
@@ -1077,6 +1085,499 @@ export const deleteConversation = async (req, res) => {
       message: `Failed to delete conversation: ${error.message}`,
     });
   }
+};
+
+// ---------------------------------------------------------------------------
+// STREAMING SSE ENDPOINTS (Live token streaming + tool execution timeline)
+// ---------------------------------------------------------------------------
+
+const TOOL_FRIENDLY_LABELS = Object.freeze({
+  calculator: "Calculator",
+  web_search: "Web Search",
+  list_emails: "List Emails",
+  read_email: "Read Email",
+  send_email: "Send Email",
+  list_calendar_events: "List Calendar Events",
+  create_calendar_event: "Create Calendar Event",
+  delete_calendar_event: "Delete Calendar Event",
+  list_drive_files: "List Drive Files",
+  read_drive_file: "Read Drive File",
+  create_drive_file: "Create Drive File",
+  delete_drive_file: "Trash Drive File",
+  get_instagram_profile: "Get Instagram Profile",
+  list_instagram_media: "List Instagram Media",
+  publish_instagram_image: "Publish Instagram Post",
+});
+
+const extractChunkText = (chunk) => {
+  const content = chunk?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === "string" ? part : part?.type === "text" ? part.text || "" : ""))
+      .join("");
+  }
+  return "";
+};
+
+const extractInterruptFromState = (stateSnapshot) => {
+  const tasks = stateSnapshot?.tasks;
+  if (!Array.isArray(tasks)) return null;
+  for (const task of tasks) {
+    if (Array.isArray(task?.interrupts) && task.interrupts.length > 0) {
+      const first = task.interrupts[0];
+      return first?.value || first;
+    }
+  }
+  return null;
+};
+
+const streamGraphToSse = async ({
+  req,
+  res,
+  graph,
+  input,
+  config,
+  conversationId,
+  sessionId,
+  threadId,
+  userMessageId,
+  userCreatedAt,
+  userContent,
+  imageUrl = null,
+  assistantMessageId,
+  agent = null,
+  executionId = null,
+  startedAt,
+}) => {
+  const abortController = new AbortController();
+  const onClientClose = () => {
+    if (!res.writableEnded) {
+      abortController.abort();
+    }
+  };
+  req.on("close", onClientClose);
+
+  initSse(res);
+  const stopHeartbeat = startHeartbeat(res, 15_000);
+
+  let activeModel = getGroqModelList()[0] || "openai/gpt-oss-120b";
+  let firstTokenAt = null;
+  let fullText = "";
+  let capturedInterrupt = null;
+  const runningTools = new Map();
+  const toolSteps = [];
+
+  sendSseEvent(res, "meta", {
+    conversationId,
+    conversationTitle: makeTitle(userContent),
+    sessionId,
+    messageId: assistantMessageId,
+    agentName: agent?.name || null,
+    executionId,
+    model: activeModel,
+  });
+
+  try {
+    const eventStream = graph.streamEvents(input, {
+      ...config,
+      version: "v2",
+      signal: abortController.signal,
+    });
+
+    await runWithExecutionContext(
+      {
+        executionId,
+        userId: req.user._id.toString(),
+        userEmail: req.user.email || "",
+        threadId,
+        onModelSelected: (modelName) => {
+          activeModel = modelName;
+        },
+        onFallback: ({ from, to }) => {
+          activeModel = to;
+          sendSseEvent(res, "fallback", { from, to });
+        },
+      },
+      async () => {
+        for await (const evt of eventStream) {
+          if (abortController.signal.aborted || res.destroyed) break;
+
+          if (evt.event === "on_chat_model_stream") {
+            const text = extractChunkText(evt.data?.chunk);
+            if (text) {
+              if (firstTokenAt === null) {
+                firstTokenAt = Date.now();
+              }
+              fullText += text;
+              sendSseEvent(res, "token", { text });
+            }
+          } else if (evt.event === "on_tool_start") {
+            const toolName = evt.name || "";
+            if (TOOL_FRIENDLY_LABELS[toolName]) {
+              const callId = evt.run_id || `call_${Date.now()}_${toolSteps.length}`;
+              const label = TOOL_FRIENDLY_LABELS[toolName];
+              runningTools.set(callId, { name: toolName, label, startedAt: Date.now() });
+              sendSseEvent(res, "tool_start", { callId, name: toolName, label });
+            }
+          } else if (evt.event === "on_tool_end") {
+            const toolName = evt.name || "";
+            const callId = evt.run_id || "";
+            const started = runningTools.get(callId);
+            if (started || TOOL_FRIENDLY_LABELS[toolName]) {
+              const durationMs = started ? Date.now() - started.startedAt : 0;
+              runningTools.delete(callId);
+              const inspected = inspectToolResultPayload(evt.data?.output);
+              const ok = !inspected.isError;
+              const label = started?.label || TOOL_FRIENDLY_LABELS[toolName] || toolName;
+              const stepRecord = {
+                callId,
+                name: toolName,
+                label,
+                ok,
+                durationMs,
+              };
+              toolSteps.push(stepRecord);
+              sendSseEvent(res, "tool_end", { callId, name: toolName, ok, durationMs });
+            }
+          } else if (evt.event === "on_tool_error") {
+            const toolName = evt.name || "";
+            const callId = evt.run_id || "";
+            const started = runningTools.get(callId);
+            if (started || TOOL_FRIENDLY_LABELS[toolName]) {
+              const durationMs = started ? Date.now() - started.startedAt : 0;
+              runningTools.delete(callId);
+              const label = started?.label || TOOL_FRIENDLY_LABELS[toolName] || toolName;
+              toolSteps.push({ callId, name: toolName, label, ok: false, durationMs });
+              sendSseEvent(res, "tool_end", {
+                callId,
+                name: toolName,
+                ok: false,
+                durationMs,
+              });
+            }
+          } else if (evt.event === "on_chain_end") {
+            const output = evt.data?.output;
+            if (output?.__interrupt__?.length) {
+              const first = output.__interrupt__[0];
+              capturedInterrupt = first?.value || first;
+            }
+          }
+        }
+      }
+    );
+
+    if (abortController.signal.aborted || res.destroyed) {
+      if (executionId) {
+        defaultExecutionTracker
+          .setExecutionStatus(executionId, {
+            status: "CANCELLED",
+            event: {
+              type: "workflow_cancelled",
+              level: "warning",
+              message: "Streaming response stopped by user.",
+            },
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    // Double-check LangGraph checkpoint state for HITL interrupts (reliable across v2 streams)
+    if (!capturedInterrupt && agent) {
+      try {
+        const snapshot = await graph.getState(config);
+        capturedInterrupt = extractInterruptFromState(snapshot);
+      } catch {
+        // Non-fatal fallback
+      }
+    }
+
+    const latencyMs = Date.now() - startedAt;
+    const ttftMs = firstTokenAt !== null ? Math.max(0, firstTokenAt - startedAt) : null;
+    const assistantCreatedAt = new Date(
+      Math.max(Date.now(), userCreatedAt.getTime() + 1)
+    );
+
+    // HITL interrupt path: persist pending approval state & emit approval_required
+    if (capturedInterrupt?.pendingActions?.length) {
+      const promptText = "I need your approval before executing the following action(s).";
+      const pendingActions = capturedInterrupt.pendingActions;
+
+      const completedTools = executionId
+        ? await defaultExecutionTracker.getCompletedStepNames(executionId)
+        : [];
+
+      await Promise.all([
+        executionId
+          ? defaultExecutionTracker.setExecutionStatus(executionId, {
+              status: "WAITING_FOR_APPROVAL",
+              finalResult: promptText,
+              intervention: {
+                required: true,
+                type: "tool_approval",
+                whatFailed: null,
+                whyFailed: "Approval required before executing sensitive write action.",
+                completedSteps: completedTools,
+                requiredAction: "Approve or reject the pending action card in chat.",
+                canRetry: false,
+                pendingActions,
+              },
+              event: {
+                type: "approval_requested",
+                level: "warning",
+                message: `Paused for user approval: ${pendingActions.map((a) => a.name).join(", ")}.`,
+              },
+            })
+          : Promise.resolve(),
+        persistChatTurn({
+          conversationId,
+          userId: req.user._id,
+          sessionId,
+          threadId,
+          agent,
+          userMessageId,
+          userCreatedAt,
+          userContent,
+          imageUrl,
+          assistantMessageId,
+          assistantCreatedAt,
+          assistantContent: promptText,
+          pendingActions,
+          approvalStatus: "pending",
+          latencyMs,
+          ttftMs,
+          toolSteps,
+        }),
+      ]);
+
+      invalidateUserConversations(req.user._id);
+      invalidateUserActivity(req.user._id);
+
+      sendSseEvent(res, "approval_required", {
+        pendingActions,
+        conversationId,
+        conversationTitle: makeTitle(userContent),
+        sessionId,
+        messageId: assistantMessageId,
+        executionId,
+        latencyMs,
+        ttftMs,
+        model: activeModel,
+        toolSteps,
+      });
+      return;
+    }
+
+    // Normal completion path
+    const finalContent = fullText.trim() || "Done.";
+
+    sendSseEvent(res, "done", {
+      conversationId,
+      conversationTitle: makeTitle(userContent),
+      sessionId,
+      messageId: assistantMessageId,
+      executionId,
+      latencyMs,
+      ttftMs,
+      model: activeModel,
+      toolSteps,
+    });
+
+    invalidateUserConversations(req.user._id);
+    invalidateUserActivity(req.user._id);
+
+    const persistOps = [
+      persistChatTurn({
+        conversationId,
+        userId: req.user._id,
+        sessionId,
+        threadId,
+        agent,
+        userMessageId,
+        userCreatedAt,
+        userContent,
+        imageUrl,
+        assistantMessageId,
+        assistantCreatedAt,
+        assistantContent: finalContent,
+        latencyMs,
+        ttftMs,
+        toolSteps,
+      }),
+    ];
+
+    if (executionId) {
+      persistOps.push(
+        defaultExecutionTracker.getExecution(executionId).then((currentExec) => {
+          if (currentExec?.status === "WAITING_FOR_APPROVAL" || currentExec?.status === "FAILED") {
+            return defaultExecutionTracker.setExecutionStatus(executionId, {
+              status: currentExec.status,
+              finalResult: finalContent,
+            });
+          }
+          return defaultExecutionTracker.setExecutionStatus(executionId, {
+            status: "SUCCESS",
+            finalResult: finalContent,
+            verified: true,
+            event: {
+              type: "workflow_completed",
+              level: "success",
+              message: `Workflow streamed successfully in ${latencyMs}ms${ttftMs !== null ? ` (TTFT ${ttftMs}ms)` : ""}.`,
+            },
+          });
+        })
+      );
+    }
+
+    Promise.all(persistOps).catch((err) => {
+      console.error("Background stream persistence error:", err.message);
+    });
+  } catch (error) {
+    if (abortController.signal.aborted || error?.name === "AbortError") {
+      return;
+    }
+    console.error("SSE stream error:", error.message || error);
+    const formatted = formatChatError(error);
+    if (executionId) {
+      defaultExecutionTracker
+        .setExecutionStatus(executionId, {
+          status: "FAILED",
+          errorSummary: {
+            category: "UNKNOWN_ERROR",
+            failedTool: null,
+            message: formatted.message,
+            diagnosis: "Unhandled error interrupted streaming workflow.",
+            decision: "TERMINATE",
+            timestamp: new Date().toISOString(),
+          },
+          event: {
+            type: "workflow_failed",
+            level: "error",
+            message: `Stream failed: ${formatted.message}`,
+          },
+        })
+        .catch(() => {});
+    }
+    sendSseEvent(res, "error", { message: formatted.message });
+  } finally {
+    stopHeartbeat();
+    req.off("close", onClientClose);
+    if (!res.writableEnded && !res.destroyed) {
+      res.end();
+    }
+  }
+};
+
+export const chatStream = async (req, res) => {
+  const startedAt = Date.now();
+  const trimmed = String(req.body?.message || "").trim();
+  if (!trimmed) {
+    return res.status(400).json({ message: "Message is required" });
+  }
+
+  const sessionId = req.body.sessionId
+    ? String(req.body.sessionId).trim().slice(0, 64)
+    : generateSessionId();
+  const threadId = `${req.user._id.toString()}:${sessionId}`;
+  const conversationId =
+    req.body.conversationId && mongoose.isValidObjectId(req.body.conversationId)
+      ? new mongoose.Types.ObjectId(req.body.conversationId)
+      : new mongoose.Types.ObjectId();
+  const userMessageId = new mongoose.Types.ObjectId();
+  const userCreatedAt = new Date();
+  const assistantMessageId = new mongoose.Types.ObjectId();
+
+  await streamGraphToSse({
+    req,
+    res,
+    graph: getChatGraph(),
+    input: { messages: [new HumanMessage(trimmed)] },
+    config: { configurable: { thread_id: threadId } },
+    conversationId,
+    sessionId,
+    threadId,
+    userMessageId,
+    userCreatedAt,
+    userContent: trimmed,
+    assistantMessageId,
+    startedAt,
+  });
+};
+
+export const agentChatStream = async (req, res) => {
+  const startedAt = Date.now();
+  const { agent, imageUrl } = req.body || {};
+  const trimmed = String(req.body?.message || "").trim();
+  const cleanImageUrl = imageUrl ? String(imageUrl).trim() : null;
+
+  if (!trimmed) {
+    return res.status(400).json({ message: "Message is required" });
+  }
+  if (!agent) {
+    return res.status(400).json({ message: "Agent name is required" });
+  }
+
+  const existingAgent = await findUserAgentCached(req.user._id, agent);
+  if (!existingAgent) {
+    return res.status(404).json({ message: `Agent "${agent}" not found` });
+  }
+
+  const sessionId = req.body.sessionId
+    ? String(req.body.sessionId).trim().slice(0, 64)
+    : generateSessionId();
+  const threadId = `${req.user._id.toString()}:${existingAgent._id.toString()}:${sessionId}`;
+  const conversationId =
+    req.body.conversationId && mongoose.isValidObjectId(req.body.conversationId)
+      ? new mongoose.Types.ObjectId(req.body.conversationId)
+      : new mongoose.Types.ObjectId();
+  const userMessageId = new mongoose.Types.ObjectId();
+  const userCreatedAt = new Date();
+  const assistantMessageId = new mongoose.Types.ObjectId();
+  const executionId = generateExecutionId();
+
+  await defaultExecutionTracker.createExecution({
+    executionId,
+    userId: req.user._id,
+    conversationId,
+    agentId: existingAgent._id,
+    agentName: existingAgent.name,
+    workflowName: "agent_chat_workflow",
+    taskSummary: makeTitle(trimmed),
+    sessionId,
+    threadId,
+  });
+
+  const graph = await createAgentGraph(existingAgent, req.user._id);
+  const userContent = cleanImageUrl
+    ? `${trimmed}\n\n[Attached Image URL: ${cleanImageUrl}]`
+    : trimmed;
+
+  await streamGraphToSse({
+    req,
+    res,
+    graph,
+    input: { messages: [new HumanMessage(userContent)] },
+    config: {
+      configurable: {
+        thread_id: threadId,
+        executionId,
+        userId: req.user._id.toString(),
+      },
+      recursionLimit: 15,
+    },
+    conversationId,
+    sessionId,
+    threadId,
+    userMessageId,
+    userCreatedAt,
+    userContent: trimmed,
+    imageUrl: cleanImageUrl,
+    assistantMessageId,
+    agent: existingAgent,
+    executionId,
+    startedAt,
+  });
 };
 
 export const getActionLogs = async (req, res) => {

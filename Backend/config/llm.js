@@ -1,6 +1,7 @@
 import { ChatGroq } from "@langchain/groq";
 import dotenv from "dotenv";
 import { fileURLToPath } from "node:url";
+import { getExecutionContext } from "../services/selfHealing/executionContext.js";
 
 dotenv.config({
   path: fileURLToPath(new URL("../.env", import.meta.url)),
@@ -46,24 +47,40 @@ export const isRateLimitError = (error) => {
 };
 
 // Invoke primary model and seamlessly fall back to the next Groq model bucket on 429
-export const invokeWithFallback = async (messages, { tools = null } = {}) => {
+export const invokeWithFallback = async (
+  messages,
+  { tools = null, onFallback = null, onModelSelected = null } = {}
+) => {
   const models = getGroqModelList();
+  const ctx = getExecutionContext();
+  const fallbackCb = onFallback || ctx?.onFallback;
+  const modelCb = onModelSelected || ctx?.onModelSelected;
   let lastError;
 
-  for (const modelName of models) {
+  for (let i = 0; i < models.length; i += 1) {
+    const modelName = models[i];
     try {
       const baseClient = getGroqClient(modelName);
       const runnable =
         Array.isArray(tools) && tools.length > 0
           ? baseClient.bindTools(tools)
           : baseClient;
+      modelCb?.(modelName);
       return await runnable.invoke(messages);
     } catch (error) {
       lastError = error;
       if (isRateLimitError(error)) {
+        const nextModel = models[i + 1];
         console.warn(
           `[Groq] Rate limit (429) on ${modelName}, trying fallback model...`
         );
+        if (nextModel && typeof fallbackCb === "function") {
+          try {
+            fallbackCb({ from: modelName, to: nextModel });
+          } catch {
+            // Never let telemetry callback interrupt fallback
+          }
+        }
         continue;
       }
       throw error;

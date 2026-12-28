@@ -12,6 +12,22 @@ export const setUnauthorizedHandler = (fn) => {
   unauthorizedHandler = fn;
 };
 
+export const notifyUnauthorized = () => {
+  if (typeof unauthorizedHandler === "function") {
+    unauthorizedHandler();
+  }
+};
+
+// Shared single-flight refresh helper usable by both Axios and native fetch SSE streams
+export const refreshAuthSession = async () => {
+  if (!refreshPromise) {
+    refreshPromise = api.post("/api/auth/refresh").finally(() => {
+      refreshPromise = null;
+    });
+  }
+  await refreshPromise;
+};
+
 const SKIP_REFRESH_PATHS = [
   "/api/auth/login",
   "/api/auth/refresh",
@@ -31,21 +47,10 @@ api.interceptors.response.use(
       originalRequest._retry = true;
 
       try {
-        // Single-flight refresh: concurrent 401 requests share one /refresh call
-        if (!refreshPromise) {
-          refreshPromise = api
-            .post("/api/auth/refresh")
-            .finally(() => {
-              refreshPromise = null;
-            });
-        }
-
-        await refreshPromise;
+        await refreshAuthSession();
         return api(originalRequest);
       } catch (refreshError) {
-        if (typeof unauthorizedHandler === "function") {
-          unauthorizedHandler();
-        }
+        notifyUnauthorized();
         return Promise.reject(refreshError);
       }
     }
