@@ -146,7 +146,7 @@ const getGoogleOAuthClientForUser = async (userId, requiredService) => {
       tokenUpdates["tokens.expiresAt"] = new Date(newTokens.expiry_date);
     }
     Integration.updateOne({ _id: integration._id }, { $set: tokenUpdates }).catch(
-      () => {}
+      () => { }
     );
   });
 
@@ -154,7 +154,7 @@ const getGoogleOAuthClientForUser = async (userId, requiredService) => {
   Integration.updateOne(
     { _id: integration._id },
     { $set: { lastUsedAt: new Date() } }
-  ).catch(() => {});
+  ).catch(() => { });
 
   return { oauthClient, integration };
 };
@@ -183,7 +183,7 @@ const getInstagramConnectionForUser = async (userId) => {
     await Integration.updateOne(
       { _id: integration._id },
       { $set: { status: "expired" } }
-    ).catch(() => {});
+    ).catch(() => { });
     throw new Error(
       "Instagram access token has expired. Please reconnect your Instagram account in Integrations."
     );
@@ -202,7 +202,7 @@ const getInstagramConnectionForUser = async (userId) => {
   Integration.updateOne(
     { _id: integration._id },
     { $set: { lastUsedAt: new Date() } }
-  ).catch(() => {});
+  ).catch(() => { });
 
   return { accessToken, igUserId, graphVersion, integration };
 };
@@ -312,10 +312,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Initialize Tavily only if API key is present
 const tavilySearch = process.env.TAVILY_API_KEY
   ? new TavilySearch({
-      apiKey: process.env.TAVILY_API_KEY,
-      maxResults: 5,
-      topic: "general",
-    })
+    apiKey: process.env.TAVILY_API_KEY,
+    maxResults: 5,
+    topic: "general",
+  })
   : null;
 
 if (!tavilySearch) {
@@ -510,9 +510,9 @@ server.registerTool(
         `Subject: ${encodeMimeHeader(subject)}`,
         ...(inReplyTo
           ? [
-              `In-Reply-To: ${inReplyTo.replace(/[\r\n]+/g, "")}`,
-              `References: ${inReplyTo.replace(/[\r\n]+/g, "")}`,
-            ]
+            `In-Reply-To: ${inReplyTo.replace(/[\r\n]+/g, "")}`,
+            `References: ${inReplyTo.replace(/[\r\n]+/g, "")}`,
+          ]
           : []),
         "MIME-Version: 1.0",
         'Content-Type: text/plain; charset="UTF-8"',

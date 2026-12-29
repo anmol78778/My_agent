@@ -8,12 +8,13 @@ dotenv.config({
   quiet: true,
 });
 
-// Ordered list of Groq models: primary from env, then higher-TPM/separate-bucket fallbacks on 429
+// Ordered list of Groq models (each has its own separate 8,000 TPM / 100 RPD bucket)
 export const getGroqModelList = () => {
   const primary = (process.env.GROQ_MODEL || "openai/gpt-oss-120b").trim();
   const candidates = [
     primary,
     "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
   ];
   return [...new Set(candidates)];
 };
@@ -21,18 +22,22 @@ export const getGroqModelList = () => {
 const modelClients = new Map();
 
 export const getGroqClient = (modelName) => {
-  if (!modelClients.has(modelName)) {
+  const apiKey = process.env.GROQ_API_KEY?.trim() || "";
+  // Include key length + tail fingerprint (never full secret) so rotated keys never hit stale cache
+  const cacheKey = `${modelName}:${apiKey.length}:${apiKey.slice(-4)}`;
+  if (!modelClients.has(cacheKey)) {
     modelClients.set(
-      modelName,
+      cacheKey,
       new ChatGroq({
         model: modelName,
-        apiKey: process.env.GROQ_API_KEY,
+        apiKey,
         temperature: 0,
-        maxRetries: 1,
+        // Disable internal SDK retry so 429 switches immediately to the next model bucket
+        maxRetries: 0,
       })
     );
   }
-  return modelClients.get(modelName);
+  return modelClients.get(cacheKey);
 };
 
 export const isRateLimitError = (error) => {
@@ -46,7 +51,16 @@ export const isRateLimitError = (error) => {
   );
 };
 
-// Invoke primary model and seamlessly fall back to the next Groq model bucket on 429
+const isModelUnavailableError = (error) => {
+  const status = error?.status || error?.response?.status;
+  const msg = String(error?.message || "");
+  return (
+    status === 404 ||
+    /model_not_found|does not exist or you do not have access/i.test(msg)
+  );
+};
+
+// Invoke primary model and seamlessly fall back to the next Groq model bucket on 429 / 404
 export const invokeWithFallback = async (
   messages,
   { tools = null, onFallback = null, onModelSelected = null } = {}
@@ -69,10 +83,13 @@ export const invokeWithFallback = async (
       return await runnable.invoke(messages);
     } catch (error) {
       lastError = error;
-      if (isRateLimitError(error)) {
+      if (isRateLimitError(error) || isModelUnavailableError(error)) {
         const nextModel = models[i + 1];
+        const reasonLabel = isRateLimitError(error)
+          ? "Rate limit (429)"
+          : "Unavailable (404)";
         console.warn(
-          `[Groq] Rate limit (429) on ${modelName}, trying fallback model...`
+          `[Groq] ${reasonLabel} on ${modelName}, trying fallback model...`
         );
         if (nextModel && typeof fallbackCb === "function") {
           try {

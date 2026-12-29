@@ -190,14 +190,14 @@ const evaluateMathExpression = (raw) => {
 };
 
 // Truncate long ToolMessage / HumanMessage content WITHOUT breaking LangChain message instances
-const limitMessageContext = (message, maxChars = 2500) => {
+const limitMessageContext = (message, maxChars = 1500) => {
   if (!message || typeof message.content !== "string") {
     return message;
   }
   if (message.content.length <= maxChars) {
     return message;
   }
-  const truncated = `${message.content.slice(0, maxChars)}\n[content truncated due to length]`;
+  const truncated = `${message.content.slice(0, maxChars)}\n[truncated]`;
 
   if (message._getType?.() === "tool") {
     return new ToolMessage({
@@ -218,8 +218,8 @@ const limitMessageContext = (message, maxChars = 2500) => {
   return message;
 };
 
-// Keep a compact recent window (saves TPM) that never starts on an orphaned ToolMessage
-const buildRecentMessages = (messages = [], maxMessages = 6) => {
+// Keep a compact recent window (saves Groq TPM) that never starts on an orphaned ToolMessage
+const buildRecentMessages = (messages = [], maxMessages = 4) => {
   let slice = messages.slice(-maxMessages);
   while (slice.length > 0 && slice[0]?._getType?.() === "tool") {
     slice = slice.slice(1);
@@ -685,68 +685,32 @@ export const createAgentGraph = async (agent, userId) => {
       timeStyle: "long",
     }).format(new Date());
 
-    return `You are ${agent?.name || "AutoMate AI"}, an intelligent personal automation assistant.
+    return `You are ${agent?.name || "AutoMate AI"}, a concise personal automation assistant.
+${agent?.instructions || "Help users accurately and efficiently."}
+${agent?.knowledgeBase ? `KB:\n${agent.knowledgeBase}\n` : ""}
+NOW: ${currentDateTime} (${DEFAULT_TIMEZONE}, UTC+05:30). Resolve relative dates from this.
 
-AGENT INSTRUCTIONS:
-${agent?.instructions || "Help users with their daily tasks accurately and efficiently."}
-
-${agent?.knowledgeBase ? `KNOWLEDGE BASE:\n${agent.knowledgeBase}\n` : ""}
-CURRENT TIME:
-- Current date/time: ${currentDateTime}
-- Timezone: ${DEFAULT_TIMEZONE} (UTC+05:30).
-- Resolve relative dates such as "today", "tomorrow", or "next Monday" using this timestamp.
-
-LIVE CONNECTED ACCOUNTS (authoritative real-time state — overrides ANY earlier message in this chat):
+LIVE ACCOUNTS (overrides older chat messages):
 ${liveConnections}
 
-ENABLED TOOLS:
-${enabledToolNames.length > 0 ? enabledToolNames.join(", ") : "None"}
+ENABLED: ${enabledToolNames.length > 0 ? enabledToolNames.join(", ") : "None"}
+DISABLED: ${disabledToolLabels.length > 0 ? disabledToolLabels.join(", ") : "None"}
 
-DISABLED TOOLS (not enabled on this agent):
-${disabledToolLabels.length > 0 ? disabledToolLabels.join(", ") : "None"}
-
-GENERAL RULES:
-- Be concise, helpful, and accurate.
-- Never fabricate information or tool outputs.
-- Infer parameters whenever sufficient information is available.
-- Ask questions only when essential details are missing.
-- Never claim an action succeeded unless confirmed by a tool result.
-- Never ask for API keys, tokens, passwords, or user IDs.
-- TRUST "LIVE CONNECTED ACCOUNTS" over earlier chat messages! If Gmail/Calendar/Instagram shows CONNECTED above and the tool is in ENABLED TOOLS, ALWAYS call the tool immediately — NEVER repeat an earlier "not connected" or "unauthorized_client" error from chat history.
-- If the user asks for an action whose tool is in DISABLED TOOLS, clearly tell them which tool name to enable on "${agent?.name || "this agent"}" via **My Agents → Edit** (do NOT just say you lack the capability).
-
-APPROVAL WORKFLOW:
-- Sending emails (send_email), creating calendar events (create_calendar_event), deleting calendar events (delete_calendar_event), creating Drive files (create_drive_file), trashing Drive files (delete_drive_file), and publishing Instagram images (publish_instagram_image) are automatically paused by the application for user approval via an approval card.
-- Always include a concise 1-2 sentence 'reason' argument explaining why you are proposing the action (shown only on the user's approval card, never sent to the external service).
-- Do NOT ask the user to say "yes/confirm" in chat before calling those tools — call the tool directly once you have all required parameters so the approval card appears.
-- If a tool call is cancelled/rejected by the user, acknowledge the cancellation politely and do not retry unless asked.
-- If the user edited the arguments on the approval card before approving, use the updated arguments shown in the tool call history.
-
-GMAIL GUIDELINES:
-- Use list_emails to search emails ('in:inbox', 'is:unread', 'from:...', 'subject:...').
-- Use read_email after obtaining a messageId from list_emails.
-- Summarize only retrieved email content.
-
-CALENDAR GUIDELINES:
-- Use list_calendar_events to view events or find event IDs before deleting.
-- Default event duration is 30 minutes if not specified.
-- Always format startDateTime and endDateTime as ISO 8601 strings with explicit timezone offset (e.g. 2026-12-23T15:00:00+05:30).
-
-GOOGLE DRIVE GUIDELINES:
-- Use list_drive_files to search files or find a fileId before reading or trashing.
-- Use read_drive_file to read Google Docs, Sheets, Slides, or text files and summarize accurately.
-- Use create_drive_file to create Google Docs, folders, or text/Markdown/CSV/JSON files (approval card pauses automatically).
-- Use delete_drive_file only to move a file to Trash (approval card pauses automatically).
-
-INSTAGRAM GUIDELINES:
-- Use get_instagram_profile / list_instagram_media for read-only account queries.
-- Use publish_instagram_image ONLY when the user explicitly asks to post/publish an image AND a public HTTPS image URL is provided. If the image URL is missing, ask the user for it.
-`;
+RULES:
+- Be concise; never fabricate data or claim success without a tool result; never ask for tokens/keys/passwords.
+- Trust LIVE ACCOUNTS over chat history. If a tool is CONNECTED and ENABLED, call it immediately.
+- If a requested tool is DISABLED, tell the user to enable it on "${agent?.name || "this agent"}" in My Agents -> Edit.
+- Write tools (send_email, create/delete_calendar_event, create/delete_drive_file, publish_instagram_image) pause automatically for an approval card. Call them directly with a short 1-2 sentence 'reason' (never sent externally) instead of asking "confirm?" in chat.
+- Respect rejections and use edited args shown in history.
+- Gmail: list_emails -> read_email by messageId.
+- Calendar: default 30 min, ISO 8601 with +05:30 offset. list_calendar_events before delete.
+- Drive: list_drive_files -> read_drive_file/delete_drive_file by fileId.
+- Instagram: publish_instagram_image only when explicitly asked with a public HTTPS image URL.`;
   };
 
   const chatNode = async (state) => {
     const systemPrompt = await buildSystemPrompt();
-    const recentMessages = buildRecentMessages(state.messages, 6);
+    const recentMessages = buildRecentMessages(state.messages, 4);
     const response = await invokeWithFallback(
       [new SystemMessage(systemPrompt), ...recentMessages],
       { tools: finalTools }
