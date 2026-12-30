@@ -438,26 +438,26 @@ export const CACHE_KEYS = {
 
 export const invalidateUserIntegrations = (userId) => {
   const id = String(userId);
-  appCache.del(CACHE_KEYS.integrations(id)).catch(() => {});
-  appCache.del(CACHE_KEYS.liveConnections(id)).catch(() => {});
+  appCache.del(CACHE_KEYS.integrations(id)).catch(() => { });
+  appCache.del(CACHE_KEYS.liveConnections(id)).catch(() => { });
 };
 
 export const invalidateUserConversations = (userId) => {
   appCache
     .delByPrefix(CACHE_KEYS.conversationsPrefix(String(userId)))
-    .catch(() => {});
+    .catch(() => { });
 };
 
 export const invalidateUserActivity = (userId) => {
   appCache
     .delByPrefix(CACHE_KEYS.activityPrefix(String(userId)))
-    .catch(() => {});
+    .catch(() => { });
 };
 
 export const invalidateUserExecutions = (userId) => {
   appCache
     .delByPrefix(CACHE_KEYS.executionsPrefix(String(userId)))
-    .catch(() => {});
+    .catch(() => { });
 };
 
 export const closeCache = () => appCache.close();
