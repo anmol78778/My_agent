@@ -32,7 +32,7 @@ app.use(securityHeaders);
 app.use(requestLogger);
 app.use(gzipCompression);
 
-const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:5173")
+const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:5173" || "https://aiautomation-tau.vercel.app")
   .split(",")
   .map((url) => url.trim().replace(/\/+$/, ""))
   .filter(Boolean);
