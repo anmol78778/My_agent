@@ -9,6 +9,19 @@ const serverPath = path.join(__dirname, "server.js");
 let adapterInstance = null;
 let cachedToolsPromise = null;
 
+// Explicitly forward required runtime env vars to the stdio MCP child process.
+// @modelcontextprotocol/sdk strips process.env by default, which breaks cloud deploys
+// (Render/Railway) where secrets live in environment variables instead of a .env file.
+const getMcpChildEnv = () => {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value === "string") {
+      env[key] = value;
+    }
+  }
+  return env;
+};
+
 const getAdapter = () => {
   if (!adapterInstance) {
     adapterInstance = new MCPAdapter({
@@ -17,6 +30,7 @@ const getAdapter = () => {
           transport: "stdio",
           command: process.execPath,
           args: [serverPath],
+          env: getMcpChildEnv(),
         },
       },
     });
