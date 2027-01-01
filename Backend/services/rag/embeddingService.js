@@ -113,53 +113,81 @@ const fetchGeminiBatch = async ({
 
 /**
  * Create an embedding service instance (injectable fetchFn for tests).
+ * Includes a bounded in-memory LRU cache for query embeddings so repeated
+ * questions skip the Gemini network round-trip.
  */
 export const createEmbeddingService = ({
   fetchFn = fetch,
   configProvider = getRagConfig,
-} = {}) => ({
-  getModelInfo() {
-    const cfg = configProvider();
-    return {
-      model: cfg.embeddingModel,
-      dimension: cfg.embeddingDimension,
-    };
-  },
+  queryCacheTtlMs = 10 * 60_000,
+  queryCacheMax = 100,
+} = {}) => {
+  const queryCache = new Map();
 
-  async embedDocuments(texts = []) {
-    if (!texts.length) return [];
-    const cfg = configProvider();
-    const batchSize = Math.max(1, cfg.embeddingBatchSize);
-    const allVectors = [];
+  return {
+    getModelInfo() {
+      const cfg = configProvider();
+      return {
+        model: cfg.embeddingModel,
+        dimension: cfg.embeddingDimension,
+      };
+    },
 
-    for (let i = 0; i < texts.length; i += batchSize) {
-      const slice = texts.slice(i, i + batchSize);
-      const vectors = await fetchGeminiBatch({
-        texts: slice,
-        taskType: "RETRIEVAL_DOCUMENT",
+    async embedDocuments(texts = []) {
+      if (!texts.length) return [];
+      const cfg = configProvider();
+      const batchSize = Math.max(1, cfg.embeddingBatchSize);
+      const allVectors = [];
+
+      for (let i = 0; i < texts.length; i += batchSize) {
+        const slice = texts.slice(i, i + batchSize);
+        const vectors = await fetchGeminiBatch({
+          texts: slice,
+          taskType: "RETRIEVAL_DOCUMENT",
+          config: cfg,
+          fetchFn,
+        });
+        allVectors.push(...vectors);
+      }
+
+      return allVectors;
+    },
+
+    async embedQuery(queryText) {
+      const cfg = configProvider();
+      const clean = String(queryText || "").trim();
+      if (!clean) {
+        throw new Error("Search query cannot be empty.");
+      }
+
+      const cacheKey = `${cfg.embeddingModel}:${cfg.embeddingDimension}:${clean.toLowerCase()}`;
+      const cached = queryCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        // Refresh LRU order
+        queryCache.delete(cacheKey);
+        queryCache.set(cacheKey, cached);
+        return cached.vector;
+      }
+
+      const [vector] = await fetchGeminiBatch({
+        texts: [clean],
+        taskType: "RETRIEVAL_QUERY",
         config: cfg,
         fetchFn,
       });
-      allVectors.push(...vectors);
-    }
 
-    return allVectors;
-  },
+      if (queryCache.size >= queryCacheMax) {
+        const oldestKey = queryCache.keys().next().value;
+        if (oldestKey !== undefined) queryCache.delete(oldestKey);
+      }
+      queryCache.set(cacheKey, {
+        vector,
+        expiresAt: Date.now() + queryCacheTtlMs,
+      });
 
-  async embedQuery(queryText) {
-    const cfg = configProvider();
-    const clean = String(queryText || "").trim();
-    if (!clean) {
-      throw new Error("Search query cannot be empty.");
-    }
-    const [vector] = await fetchGeminiBatch({
-      texts: [clean],
-      taskType: "RETRIEVAL_QUERY",
-      config: cfg,
-      fetchFn,
-    });
-    return vector;
-  },
-});
+      return vector;
+    },
+  };
+};
 
 export const defaultEmbeddingService = createEmbeddingService();

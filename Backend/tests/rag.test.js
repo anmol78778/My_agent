@@ -791,4 +791,90 @@ describe("Chat with Google Drive — RAG Knowledge Assistant", () => {
     await mongoStore.deleteByDocument({ userId: "user_a", documentId: "doc_1" });
     expect(rows.size).toBe(0);
   });
+
+  it("13. Caches query embeddings and MongoDB user vectors (invalidated on writes)", async () => {
+    // Query embedding LRU cache skips duplicate Gemini calls
+    let embedCalls = 0;
+    const cachedEmbedder = createEmbeddingService({
+      configProvider: () => ({
+        embeddingApiKey: "fake-key",
+        embeddingModel: "gemini-embedding-001",
+        embeddingDimension: 2,
+        embeddingBatchSize: 10,
+      }),
+      fetchFn: async () => {
+        embedCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ embeddings: [{ values: [0.6, 0.8] }] }),
+        };
+      },
+    });
+
+    const v1 = await cachedEmbedder.embedQuery("Summarize report");
+    const v2 = await cachedEmbedder.embedQuery("  summarize report  ");
+    expect(embedCalls).toBe(1);
+    expect(v1).toEqual(v2);
+
+    // MongoDB vector cache avoids repeated DB reads until upsert/delete invalidates it
+    let dbReads = 0;
+    const storeRows = [];
+    const fakeModel = {
+      async bulkWrite(ops) {
+        for (const op of ops) {
+          storeRows.push({
+            _id: "c1",
+            userId: op.updateOne.filter.userId,
+            documentId: op.updateOne.filter.documentId,
+            chunkIndex: op.updateOne.filter.chunkIndex,
+            ...op.updateOne.update.$set,
+          });
+        }
+      },
+      async deleteMany() {
+        storeRows.length = 0;
+      },
+      find() {
+        dbReads += 1;
+        return {
+          select: () => ({
+            lean: async () => structuredClone(storeRows),
+          }),
+        };
+      },
+    };
+
+    const cachedMongo = createMongoVectorService({ chunkModel: fakeModel });
+    await cachedMongo.upsertChunks({
+      userId: "u1",
+      documentId: "d1",
+      embeddingModel: "gemini-embedding-001",
+      chunks: [{ text: "Cached doc", metadata: { documentName: "A.pdf", chunkIndex: 0 } }],
+      vectors: [[1, 0]],
+    });
+
+    await cachedMongo.searchSimilar({
+      userId: "u1",
+      queryVector: [1, 0],
+      embeddingModel: "gemini-embedding-001",
+      scoreThreshold: 0.5,
+    });
+    await cachedMongo.searchSimilar({
+      userId: "u1",
+      queryVector: [1, 0],
+      embeddingModel: "gemini-embedding-001",
+      scoreThreshold: 0.5,
+    });
+    expect(dbReads).toBe(1);
+
+    await cachedMongo.deleteByDocument({ userId: "u1", documentId: "d1" });
+    await cachedMongo.searchSimilar({
+      userId: "u1",
+      queryVector: [1, 0],
+      embeddingModel: "gemini-embedding-001",
+      scoreThreshold: 0.5,
+    });
+    expect(dbReads).toBe(2);
+  });
 });

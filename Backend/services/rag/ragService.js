@@ -75,7 +75,7 @@ export const formatSources = (hits = []) => {
 /**
  * Build prompt-injection-hardened context block clearly delimiting untrusted document data.
  */
-export const buildGroundedContext = (hits = [], maxContextChars = 8000) => {
+export const buildGroundedContext = (hits = [], maxContextChars = 6000) => {
   const sections = [];
   let totalChars = 0;
 

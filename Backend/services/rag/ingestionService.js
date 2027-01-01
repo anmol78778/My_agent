@@ -253,8 +253,10 @@ export const ingestSingleDocument = async ({
       chunks.map((c) => c.text)
     );
 
-    // Replace previous vectors for this document cleanly on re-index
-    await qdrantService.deleteByDocument({ userId, documentId }).catch(() => {});
+    // Replace previous vectors cleanly only when re-indexing an already-indexed doc
+    if (existing && (existing.chunkCount || 0) > 0) {
+      await qdrantService.deleteByDocument({ userId, documentId }).catch(() => {});
+    }
     await qdrantService.upsertChunks({
       userId,
       documentId,

@@ -3,8 +3,10 @@ import protect from "../middleware/protect.js";
 import { createRateLimiter } from "../middleware/security.js";
 import {
   browseDrive,
+  clearKnowledgeChatHistory,
   deleteDocument,
   getDocumentStatus,
+  getKnowledgeChatHistory,
   getStatus,
   indexDocuments,
   knowledgeChat,
@@ -33,6 +35,8 @@ knowledgeRouter.get("/documents", protect, listDocuments);
 knowledgeRouter.get("/documents/:documentId/status", protect, getDocumentStatus);
 knowledgeRouter.delete("/documents/:documentId", protect, deleteDocument);
 knowledgeRouter.post("/sync", protect, indexLimiter, syncDocuments);
+knowledgeRouter.get("/chat/:scopeKey", protect, getKnowledgeChatHistory);
+knowledgeRouter.delete("/chat/:scopeKey", protect, clearKnowledgeChatHistory);
 knowledgeRouter.post("/chat", protect, ragChatLimiter, knowledgeChat);
 
 export default knowledgeRouter;

@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
+import crypto from "node:crypto";
 import KnowledgeDocument from "../models/knowledgeDocument.model.js";
+import KnowledgeChat from "../models/knowledgeChat.model.js";
 import Integration from "../models/integration.model.js";
 import { SERVICES } from "../config/constants.js";
 import {
@@ -17,7 +19,7 @@ import {
 } from "../services/rag/ingestionService.js";
 import { answerWithKnowledgeBase } from "../services/rag/ragService.js";
 
-const sanitizeDocForClient = (doc) => ({
+const sanitizeDocForClient = (doc, chatCountsMap = null) => ({
   id: String(doc._id),
   driveFileId: doc.driveFileId,
   folderId: doc.folderId || null,
@@ -31,11 +33,41 @@ const sanitizeDocForClient = (doc) => ({
   pageCount: doc.pageCount ?? null,
   embeddingModel: doc.embeddingModel || null,
   errorMessage: doc.errorMessage || null,
+  chatMessageCount: chatCountsMap ? chatCountsMap.get(String(doc._id)) || 0 : 0,
   lastModifiedTime: doc.lastModifiedTime || null,
   lastIndexedAt: doc.lastIndexedAt || null,
   lastSyncedAt: doc.lastSyncedAt || null,
   updatedAt: doc.updatedAt || null,
 });
+
+const MAX_PERSISTED_CHAT_MESSAGES = 60;
+
+const resolveChatScope = async ({ userId, rawScopeKey }) => {
+  const cleaned = String(rawScopeKey || "all").trim();
+  if (!cleaned || cleaned === "all") {
+    return {
+      ok: true,
+      scopeKey: "all",
+      documentId: null,
+      documentName: "All Indexed Docs",
+    };
+  }
+  if (!mongoose.isValidObjectId(cleaned)) {
+    return { ok: false, status: 400, message: "Invalid document chat ID." };
+  }
+  const doc = await KnowledgeDocument.findOne({ _id: cleaned, userId })
+    .select("_id name status")
+    .lean();
+  if (!doc) {
+    return { ok: false, status: 404, message: "Document not found." };
+  }
+  return {
+    ok: true,
+    scopeKey: String(doc._id),
+    documentId: doc._id,
+    documentName: doc.name || "Untitled",
+  };
+};
 
 const getDriveConnectionInfo = async (userId) => {
   const conn = await Integration.findOne({
@@ -247,18 +279,26 @@ export const listDocuments = async (req, res) => {
       filter.name = { $regex: escaped, $options: "i" };
     }
 
-    const [docs, total] = await Promise.all([
+    const [docs, total, chatAgg] = await Promise.all([
       KnowledgeDocument.find(filter)
         .sort({ updatedAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
       KnowledgeDocument.countDocuments(filter),
+      KnowledgeChat.find({ userId })
+        .select("scopeKey messageCount -_id")
+        .lean(),
     ]);
+
+    const chatCountsMap = new Map(
+      chatAgg.map((row) => [String(row.scopeKey), row.messageCount || 0])
+    );
 
     res.status(200).json({
       success: true,
-      documents: docs.map(sanitizeDocForClient),
+      documents: docs.map((d) => sanitizeDocForClient(d, chatCountsMap)),
+      allChatMessageCount: chatCountsMap.get("all") || 0,
       pagination: {
         page,
         limit,
@@ -351,17 +391,21 @@ export const deleteDocument = async (req, res) => {
       });
     }
 
-    if ((existing.chunkCount || 0) > 0) {
-      await deleteIndexedDocument({
+    await Promise.all([
+      (existing.chunkCount || 0) > 0
+        ? deleteIndexedDocument({
+            userId: req.user._id,
+            documentId: existing._id,
+          })
+        : KnowledgeDocument.deleteOne({
+            _id: existing._id,
+            userId: req.user._id,
+          }),
+      KnowledgeChat.deleteOne({
         userId: req.user._id,
-        documentId: existing._id,
-      });
-    } else {
-      await KnowledgeDocument.deleteOne({
-        _id: existing._id,
-        userId: req.user._id,
-      });
-    }
+        scopeKey: String(existing._id),
+      }),
+    ]);
 
     res.status(200).json({
       success: true,
@@ -408,8 +452,84 @@ export const syncDocuments = async (req, res) => {
 };
 
 /**
+ * GET /api/knowledge/chat/:scopeKey
+ * Returns persisted chat history for a single document (scopeKey = documentId) or "all".
+ */
+export const getKnowledgeChatHistory = async (req, res) => {
+  try {
+    const scope = await resolveChatScope({
+      userId: req.user._id,
+      rawScopeKey: req.params.scopeKey,
+    });
+    if (!scope.ok) {
+      return res.status(scope.status).json({
+        success: false,
+        message: scope.message,
+      });
+    }
+
+    const thread = await KnowledgeChat.findOne({
+      userId: req.user._id,
+      scopeKey: scope.scopeKey,
+    })
+      .select("scopeKey documentName messages messageCount lastMessageAt -_id")
+      .lean();
+
+    res.status(200).json({
+      success: true,
+      scopeKey: scope.scopeKey,
+      documentName: scope.documentName,
+      messages: thread?.messages || [],
+      messageCount: thread?.messageCount || 0,
+      lastMessageAt: thread?.lastMessageAt || null,
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error?.message || "Failed to load document chat history.",
+    });
+  }
+};
+
+/**
+ * DELETE /api/knowledge/chat/:scopeKey
+ * Clears persisted chat history for a single document or "all".
+ */
+export const clearKnowledgeChatHistory = async (req, res) => {
+  try {
+    const scope = await resolveChatScope({
+      userId: req.user._id,
+      rawScopeKey: req.params.scopeKey,
+    });
+    if (!scope.ok) {
+      return res.status(scope.status).json({
+        success: false,
+        message: scope.message,
+      });
+    }
+
+    await KnowledgeChat.deleteOne({
+      userId: req.user._id,
+      scopeKey: scope.scopeKey,
+    });
+
+    res.status(200).json({
+      success: true,
+      scopeKey: scope.scopeKey,
+      message: `Cleared chat history for "${scope.documentName}".`,
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error?.message || "Failed to clear document chat history.",
+    });
+  }
+};
+
+/**
  * POST /api/knowledge/chat
- * Natural-language RAG Q&A grounded strictly in the user's indexed Drive documents.
+ * Natural-language RAG Q&A grounded strictly in the target document (or all docs)
+ * with isolated per-document persisted chat history.
  */
 export const knowledgeChat = async (req, res) => {
   try {
@@ -431,18 +551,62 @@ export const knowledgeChat = async (req, res) => {
     }
 
     const rawDocIds = Array.isArray(req.body?.documentIds) ? req.body.documentIds : [];
-    const documentIds = rawDocIds.filter((id) => mongoose.isValidObjectId(id));
-    const history = Array.isArray(req.body?.history)
+    const validDocIds = rawDocIds.filter((id) => mongoose.isValidObjectId(id));
+
+    // Resolve isolated chat scope (explicit scopeKey -> single docId -> "all")
+    const inferredScope =
+      typeof req.body?.scopeKey === "string" && req.body.scopeKey.trim()
+        ? req.body.scopeKey.trim()
+        : validDocIds.length === 1
+          ? String(validDocIds[0])
+          : "all";
+
+    const scope = await resolveChatScope({
+      userId: req.user._id,
+      rawScopeKey: inferredScope,
+    });
+    if (!scope.ok) {
+      return res.status(scope.status).json({
+        success: false,
+        message: scope.message,
+      });
+    }
+
+    // When chatting inside a single document thread, strictly restrict retrieval to THAT document
+    const effectiveDocIds =
+      scope.scopeKey !== "all"
+        ? [scope.scopeKey]
+        : validDocIds.length > 0
+          ? validDocIds
+          : null;
+
+    // Pull compact recent history from client OR persisted thread
+    let history = Array.isArray(req.body?.history)
       ? req.body.history
-          .slice(-6)
+          .slice(-4)
           .filter(
             (m) =>
               m &&
               (m.role === "user" || m.role === "assistant") &&
               typeof m.content === "string"
           )
-          .map((m) => ({ role: m.role, content: m.content.slice(0, 800) }))
+          .map((m) => ({ role: m.role, content: m.content.slice(0, 500) }))
       : [];
+
+    if (history.length === 0) {
+      const existingThread = await KnowledgeChat.findOne({
+        userId: req.user._id,
+        scopeKey: scope.scopeKey,
+      })
+        .select("messages -_id")
+        .lean();
+      if (existingThread?.messages?.length) {
+        history = existingThread.messages.slice(-4).map((m) => ({
+          role: m.role,
+          content: String(m.content || "").slice(0, 500),
+        }));
+      }
+    }
 
     const topK = Number.isInteger(req.body?.topK)
       ? Math.max(1, Math.min(10, req.body.topK))
@@ -452,12 +616,59 @@ export const knowledgeChat = async (req, res) => {
       userId: req.user._id,
       query,
       topK,
-      documentIds: documentIds.length > 0 ? documentIds : null,
+      documentIds: effectiveDocIds,
       history,
+    });
+
+    const now = new Date();
+    const userMessage = {
+      id: `u_${crypto.randomBytes(6).toString("hex")}`,
+      role: "user",
+      content: query,
+      sources: [],
+      retrievedChunks: 0,
+      latencyMs: null,
+      hasSufficientContext: true,
+      createdAt: now,
+    };
+    const assistantMessage = {
+      id: `a_${crypto.randomBytes(6).toString("hex")}`,
+      role: "assistant",
+      content: result.answer,
+      sources: result.sources || [],
+      retrievedChunks: result.retrievedChunks || 0,
+      latencyMs: result.latencyMs ?? null,
+      hasSufficientContext: Boolean(result.hasSufficientContext),
+      createdAt: new Date(),
+    };
+
+    // Persist both turns in the document's isolated thread (capped to latest 60 messages)
+    await KnowledgeChat.findOneAndUpdate(
+      { userId: req.user._id, scopeKey: scope.scopeKey },
+      {
+        $set: {
+          documentId: scope.documentId,
+          documentName: scope.documentName,
+          lastMessageAt: assistantMessage.createdAt,
+        },
+        $push: {
+          messages: {
+            $each: [userMessage, assistantMessage],
+            $slice: -MAX_PERSISTED_CHAT_MESSAGES,
+          },
+        },
+        $inc: { messageCount: 2 },
+      },
+      { upsert: true, new: false }
+    ).catch((err) => {
+      console.warn("[RAG] Failed to persist knowledge chat message:", err.message);
     });
 
     res.status(200).json({
       success: true,
+      scopeKey: scope.scopeKey,
+      userMessage,
+      assistantMessage,
       ...result,
     });
   } catch (error) {

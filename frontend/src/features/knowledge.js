@@ -58,14 +58,30 @@ export const syncKnowledgeDocuments = async (documentIds = []) => {
   return data;
 };
 
+export const getKnowledgeChatHistory = async (scopeKey = "all") => {
+  const { data } = await api.get(
+    `/api/knowledge/chat/${encodeURIComponent(scopeKey)}`
+  );
+  return data;
+};
+
+export const clearKnowledgeChatHistory = async (scopeKey = "all") => {
+  const { data } = await api.delete(
+    `/api/knowledge/chat/${encodeURIComponent(scopeKey)}`
+  );
+  return data;
+};
+
 export const askKnowledgeBase = async ({
   query,
+  scopeKey = "all",
   history = [],
   documentIds = [],
   topK = 5,
 }) => {
   const { data } = await api.post("/api/knowledge/chat", {
     query,
+    scopeKey,
     history,
     documentIds,
     topK,
