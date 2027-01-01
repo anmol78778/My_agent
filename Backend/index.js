@@ -15,6 +15,7 @@ import chatRouter from "./routes/chat.routes.js";
 import integrationRouter from "./routes/integration.routes.js";
 import activityRouter from "./routes/activity.routes.js";
 import executionRouter from "./routes/execution.routes.js";
+import knowledgeRouter from "./routes/knowledge.routes.js";
 import {
   createRateLimiter,
   gzipCompression,
@@ -32,10 +33,21 @@ app.use(securityHeaders);
 app.use(requestLogger);
 app.use(gzipCompression);
 
-const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:5173" || "https://aiautomation-tau.vercel.app")
+const allowedOrigins = (
+  process.env.FRONTEND_URL || 
+  "http://localhost:5173,https://aiautomation-tau.vercel.app"
+)
   .split(",")
   .map((url) => url.trim().replace(/\/+$/, ""))
   .filter(Boolean);
+
+// Always allow local Vite dev server during local development
+if (
+  process.env.NODE_ENV !== "production" &&
+  !allowedOrigins.includes("http://localhost:5173")
+) {
+  allowedOrigins.push("http://localhost:5173");
+}
 
 app.use(
   cors({
@@ -103,6 +115,7 @@ app.use("/api/chat", chatLimiter, chatRouter);
 app.use("/api/integrations", integrationRouter);
 app.use("/api/activity", activityRouter);
 app.use("/api/executions", executionRouter);
+app.use("/api/knowledge", knowledgeRouter);
 
 // Consistent JSON 404 handler for unknown API routes
 app.use((req, res) => {

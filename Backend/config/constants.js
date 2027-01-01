@@ -17,6 +17,7 @@ export const TOOL_IDS = {
   CALENDAR_CREATE: "calendar.create",
   CALENDAR_DELETE: "calendar.delete",
   DRIVE_READ: "drive.read",
+  DRIVE_RAG: "drive.rag",
   DRIVE_WRITE: "drive.write",
   DRIVE_DELETE: "drive.delete",
   INSTAGRAM_READ: "instagram.read",

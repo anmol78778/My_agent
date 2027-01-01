@@ -1102,6 +1102,7 @@ const TOOL_FRIENDLY_LABELS = Object.freeze({
   delete_calendar_event: "Delete Calendar Event",
   list_drive_files: "List Drive Files",
   read_drive_file: "Read Drive File",
+  search_drive_knowledge: "Search Knowledge Base",
   create_drive_file: "Create Drive File",
   delete_drive_file: "Trash Drive File",
   get_instagram_profile: "Get Instagram Profile",

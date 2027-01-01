@@ -30,6 +30,7 @@ const UNTRUSTED_READ_TOOLS = new Map([
   ["read_email", "email"],
   ["list_drive_files", "file"],
   ["read_drive_file", "file"],
+  ["search_drive_knowledge", "file"],
   ["web_search", "web"],
 ]);
 
@@ -142,6 +143,20 @@ export const extractTurnSources = (messages = []) => {
         detail: parsed.file.type || parsed.file.mimeType || "",
         url: parsed.file.webViewLink || null,
       });
+    } else if (toolName === "search_drive_knowledge" && Array.isArray(parsed.sources)) {
+      for (const src of parsed.sources.slice(0, 5)) {
+        const pageSuffix =
+          typeof src.pageNumber === "number" && src.pageNumber > 0
+            ? `Page ${src.pageNumber}`
+            : "";
+        pushSource({
+          type: "file",
+          toolName,
+          label: src.documentName || "Drive document",
+          detail: pageSuffix,
+          url: src.sourceUrl || null,
+        });
+      }
     } else if (toolName === "list_drive_files" && Array.isArray(parsed.files)) {
       for (const file of parsed.files.slice(0, 4)) {
         pushSource({

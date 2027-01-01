@@ -2,6 +2,7 @@ import {
   Activity,
   ArrowUpIcon,
   BadgeCheck,
+  BookOpen,
   Bot,
   Check,
   ChevronDown,
@@ -718,6 +719,15 @@ function Home() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            <Link
+              to="/knowledge"
+              title="Knowledge Base — Chat with Google Drive"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 transition hover:bg-sky-500/20 hover:text-white"
+            >
+              <BookOpen size={15} />
+              <span className="hidden sm:inline">Knowledge Base</span>
+            </Link>
+
             <Button
               type="button"
               variant="outline"
@@ -822,6 +832,20 @@ function Home() {
                   }
                 >
                   <HeartPulse size={16} /> Executions & Healing
+                </DropdownMenuItem>
+
+                <DropdownMenuSeparator className={menuSeparator} />
+
+                <DropdownMenuItem
+                  className={menuItem}
+                  render={
+                    <Link
+                      to="/knowledge"
+                      className="flex items-center gap-2.5 py-2.5"
+                    />
+                  }
+                >
+                  <BookOpen size={16} /> Knowledge Base
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

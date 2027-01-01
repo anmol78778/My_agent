@@ -56,6 +56,13 @@ export const AVAILABLE_TOOLS = [
     requiresApproval: false,
   },
   {
+    id: "drive.rag",
+    name: "Search Knowledge Base (RAG)",
+    category: "Google Drive",
+    description: "Semantic Q&A over indexed Google Drive documents with source citations",
+    requiresApproval: false,
+  },
+  {
     id: "drive.write",
     name: "Create Drive Files",
     category: "Google Drive",

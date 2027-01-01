@@ -24,6 +24,7 @@ const Integration = lazy(() => import("./pages/Integration"));
 const CreateAgent = lazy(() => import("./pages/CreateAgent"));
 const Activity = lazy(() => import("./pages/Activity"));
 const Executions = lazy(() => import("./pages/Executions"));
+const KnowledgeBase = lazy(() => import("./pages/KnowledgeBase"));
 const Profile = lazy(() => import("./pages/Profile"));
 
 function FullPageLoader({ label = "Loading Automate AI..." }) {
@@ -169,6 +170,14 @@ function App() {
             element={
               <ProtectedRoute userData={userData}>
                 <Executions />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/knowledge"
+            element={
+              <ProtectedRoute userData={userData}>
+                <KnowledgeBase />
               </ProtectedRoute>
             }
           />

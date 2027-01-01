@@ -33,9 +33,11 @@
     "googleapis": "^191.0.0",
     "ioredis": "^6.2.0",
     "jsonwebtoken": "^9.0.3",
+    "mammoth": "^1.13.1",
     "mongodb": "^7.9.1",
     "mongoose": "^9.12.2",
     "nodemon": "^3.1.14",
+    "unpdf": "^3.1.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
